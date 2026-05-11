@@ -249,6 +249,7 @@ function createGoogleContact(o: Obsidian.Contact): void {
   try {
     const response = peopleService?.createContact(contact);
     o.id = response?.resourceName;
+    o.update();
     o.save();
     Log.debug(settings, 'Google Contact created: ' + response?.resourceName);
   } catch (error: any) {
@@ -296,6 +297,7 @@ function merge(
   mergePhones(o, g);
 
   o.id = g.resourceName;
+  o.update();
   o.save();
 }
 
@@ -459,14 +461,23 @@ function findGoogleContact(
   if (!peopleService) {
     throw new Error('People service is not available');
   }
-  try {
-    if (id) {
-      Log.debug(settings, 'Google Contact found: ' + id);
-      return peopleService.get(`people/${id}`, {
+  if (id) {
+    try {
+      const contact = peopleService.get(`people/${id}`, {
         personFields:
           'memberships,names,emailAddresses,phoneNumbers,urls,biographies,organizations',
       });
-    } else if (email && email.length > 0) {
+      Log.debug(settings, 'Google Contact found by ID: ' + id);
+      return contact;
+    } catch (error: any) {
+      Log.info(
+        `Invalid contact ID ${id}: ${error.message}. Falling back to email search.`
+      );
+    }
+  }
+
+  if (email && email.length > 0) {
+    try {
       const response = peopleService.searchContacts({
         query: email,
         pageSize: 1,
@@ -481,27 +492,21 @@ function findGoogleContact(
       ) {
         Log.debug(
           settings,
-          'Google Contact found: ' + response.results[0].person.resourceName
+          'Google Contact found by email: ' + response.results[0].person.resourceName
         );
         return response.results[0].person;
       } else {
         Log.debug(settings, 'No Google Contact found for email: ' + email);
       }
-    }
-  } catch (error: any) {
-    const statusCode = error.statusCode || 500;
-    if (id) {
-      throw new ContactRetrievalError(
-        `Failed to retrieve contact with ID ${id}: ${error.message}`,
-        statusCode
-      );
-    } else {
+    } catch (error: any) {
+      const statusCode = error.statusCode || 500;
       throw new ContactSearchError(
         `Failed to search contact with email ${email}: ${error.message}`,
         statusCode
       );
     }
   }
+
   return null;
 }
 

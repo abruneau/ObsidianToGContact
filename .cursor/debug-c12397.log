@@ -1,0 +1,2 @@
+{"sessionId":"c12397","hypothesisId":"A","location":"obsidian.ts:convertValueToStringArray","message":"frontmatter array had object element(s); normalized to JSON strings","data":{"sample":["contacts","{\"nested\":true}"]},"timestamp":1774862049488,"runId":"post-fix"}
+{"sessionId":"c12397","hypothesisId":"A","location":"obsidian.ts:convertValueToStringArray","message":"frontmatter array had object element(s); normalized to JSON strings","data":{"sample":["contacts","{\"nested\":true}"]},"timestamp":1774862055725,"runId":"post-fix"}
