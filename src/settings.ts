@@ -117,28 +117,4 @@ export class Settings {
     if (!settingValue) return null;
     return Number(settingValue);
   }
-
-  /**
-   * Sets a setting in the script properties.
-   * @param {string} settingName - Name of the setting.
-   * @param {string} settingValue - Value of the setting.
-   */
-  setSettingInScriptProperties(
-    settingName: string,
-    settingValue: string
-  ): void {
-    PropertiesService.getScriptProperties().setProperty(
-      settingName,
-      settingValue
-    );
-  }
-
-  /**
-   * Retrieves a setting from the script properties.
-   * @param {string} settingName - Name of the setting.
-   * @returns {string} - Value of the setting.
-   */
-  getSettingFromScriptProperties(settingName: string): string | null {
-    return PropertiesService.getScriptProperties().getProperty(settingName);
-  }
 }

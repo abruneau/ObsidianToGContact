@@ -86,16 +86,6 @@ describe('Obsidian Namespace', () => {
         });
       });
 
-      it('should preserve geo markdown links as a single value', () => {
-        const line =
-          'Location:: [Rennes, Bretagne, France ](geo:48.1113387, -1.6800198)';
-        const result = Obsidian.extractContactAttribute(line);
-        expect(result).toEqual({
-          key: 'Location',
-          values: ['[Rennes, Bretagne, France ](geo:48.1113387, -1.6800198)'],
-        });
-      });
-
       it('should trim whitespace from key and values', () => {
         const line =
           '  Email  ::  john.doe@example.com  ,  jane.doe@example.com  ';
@@ -104,44 +94,6 @@ describe('Obsidian Namespace', () => {
           key: 'Email',
           values: ['john.doe@example.com', 'jane.doe@example.com'],
         });
-      });
-    });
-
-    describe('extractObsidianLinkText', () => {
-      it('should extract text from Obsidian link format [[Text]]', () => {
-        const input = '[[Globex]]';
-        const result = Obsidian.extractObsidianLinkText(input);
-        expect(result).toBe('Globex');
-      });
-
-      it('should extract text with spaces from Obsidian link', () => {
-        const input = '[[Globex Platform Team]]';
-        const result = Obsidian.extractObsidianLinkText(input);
-        expect(result).toBe('Globex Platform Team');
-      });
-
-      it('should return plain text unchanged if no Obsidian link format', () => {
-        const input = 'Initech';
-        const result = Obsidian.extractObsidianLinkText(input);
-        expect(result).toBe('Initech');
-      });
-
-      it('should handle empty string', () => {
-        const input = '';
-        const result = Obsidian.extractObsidianLinkText(input);
-        expect(result).toBe('');
-      });
-
-      it('should handle single brackets differently from double brackets', () => {
-        const input = '[Single Bracket]';
-        const result = Obsidian.extractObsidianLinkText(input);
-        expect(result).toBe('[Single Bracket]');
-      });
-
-      it('should trim whitespace from extracted text', () => {
-        const input = '[[  Globex  ]]';
-        const result = Obsidian.extractObsidianLinkText(input);
-        expect(result).toBe('Globex');
       });
     });
 

@@ -49,61 +49,12 @@ namespace Obsidian {
     const key = line.slice(0, separatorIndex).trim();
     let value = line.slice(separatorIndex + 2).trim();
     if (!key || !value) return null;
-    const preservedGeoLinks = new Map<string, string>();
-    value = preserveGeoMarkdownLinks(value, preservedGeoLinks);
     value = removeBrackets(value);
     const values = value
       .split(',')
       .map(str => removeBrackets(str.trim()))
-      .map(str => cleanUrl(str))
-      .map(str => restorePreservedGeoMarkdownLinks(str, preservedGeoLinks));
+      .map(str => cleanUrl(str));
     return { key, values };
-  }
-
-  function preserveGeoMarkdownLinks(
-    input: string,
-    preservedLinks: Map<string, string>
-  ): string {
-    return input.replace(/\[[^\]\n]+\]\(\s*geo:[^)]+\)/gi, match => {
-      const token = `__PRESERVED_GEO_MARKDOWN_LINK_${preservedLinks.size}__`;
-      preservedLinks.set(token, match);
-      return token;
-    });
-  }
-
-  function restorePreservedGeoMarkdownLinks(
-    input: string,
-    preservedLinks: Map<string, string>
-  ): string {
-    let output = input;
-    preservedLinks.forEach((value, token) => {
-      output = output.replace(token, value);
-    });
-    return output;
-  }
-
-  /**
-   * Extracts clean text from Obsidian link format [[Text]].
-   * If the input is not an Obsidian link, returns it unchanged.
-   *
-   * @param input - The string that may contain an Obsidian link
-   * @returns The extracted text without the double brackets, or the original string if not a link
-   * @example
-   * // Returns "Globex"
-   * extractObsidianLinkText("[[Globex]]")
-   *
-   * // Returns "Initech" (no change, not a link)
-   * extractObsidianLinkText("Initech")
-   *
-   * // Returns "Team Name"
-   * extractObsidianLinkText("[[Team Name]]")
-   */
-  export function extractObsidianLinkText(input: string): string {
-    const match = input.match(/^\[\[(.+?)\]\]$/);
-    if (match) {
-      return match[1].trim();
-    }
-    return input;
   }
 
   /**
