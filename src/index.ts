@@ -537,6 +537,7 @@ function mergeEmails(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
+  repairGoogleEmails(g);
   const missing = findMissing(o.emails, g.emailAddresses, email =>
     email.trim().toLowerCase()
   );
@@ -549,6 +550,28 @@ function mergeEmails(
   if (missing.inNote.length > 0) {
     o.emails = [...(o.emails || []), ...missing.inNote];
   }
+}
+
+/**
+ * Repairs addresses an older version saved as "a@x.commailto:a@x.com", so they
+ * are not taken for another address of the person.
+ */
+function repairGoogleEmails(g: GoogleAppsScript.People.Schema.Person): void {
+  const entries = g.emailAddresses || [];
+  if (!entries.some(entry => entry.value?.includes('mailto:'))) return;
+  const seen = new Set<string>();
+  g.emailAddresses = entries
+    .map(entry =>
+      entry.value?.includes('mailto:')
+        ? { ...entry, value: Obsidian.extractEmail(entry.value) }
+        : entry
+    )
+    .filter(entry => {
+      const key = entry.value?.trim().toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 /**
@@ -647,7 +670,9 @@ function hasEmail(
   email: string
 ): boolean {
   return !!person.emailAddresses?.some(
-    entry => entry.value?.toLowerCase() === email.toLowerCase()
+    entry =>
+      Obsidian.extractEmail(entry.value ?? '').toLowerCase() ===
+      email.toLowerCase()
   );
 }
 

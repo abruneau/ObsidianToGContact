@@ -248,10 +248,10 @@ namespace Obsidian {
     }
 
     get emails(): string[] | undefined {
-      return this.properties
-        .get('email')
-        ?.values?.map(extractEmail)
-        .filter(email => email);
+      const values = this.properties.get('email')?.values;
+      return (
+        values && [...new Set(values.map(extractEmail))].filter(email => email)
+      );
     }
 
     set emails(emails: string[] | undefined) {
@@ -486,7 +486,7 @@ namespace Obsidian {
    * Finds the address in values such as "a@x.commailto:a@x.com", which is what
    * a [a@x.com](mailto:a@x.com) link becomes once its brackets are removed.
    */
-  function extractEmail(value: string): string {
+  export function extractEmail(value: string): string {
     const address = value.split('mailto:').slice(-1)[0];
     return address.match(/[^\s<>()[\]:?]+@[^\s<>()[\]:?]+/)?.[0] ?? '';
   }

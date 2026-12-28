@@ -822,3 +822,42 @@ describe('writing to Google', () => {
     expect(creates()).toHaveLength(2);
   });
 });
+
+describe('broken addresses such as a@x.ymailto:a@x.y', () => {
+  const broken = 'a@x.ymailto:a@x.y';
+  const linked = (emails: string) =>
+    `---\ngcontact_id: people/c1\n---\n# Ann\nEmail:: ${emails}\n`;
+  const values = () => updates[0].person.emailAddresses;
+
+  it('are repaired in Google and not copied to the note', () => {
+    contacts = [person('c1', 'Ann', broken)];
+    expect(syncOne(linked('a@x.y'))).toBe(linked('a@x.y'));
+    expect(values()).toEqual([{ value: 'a@x.y', type: 'work' }]);
+  });
+
+  it('are dropped in Google when the right address is there too', () => {
+    contacts = [person('c1', 'Ann', broken)];
+    contacts[0].emailAddresses?.push({ value: 'A@x.y' }, { value: 'b@x.y' });
+    syncOne(linked('a@x.y, b@x.y'));
+    expect(values()).toEqual([
+      { value: 'a@x.y', type: 'work' },
+      { value: 'b@x.y' },
+    ]);
+  });
+
+  it('do not add to the note when both sides have them', () => {
+    contacts = [person('c1', 'Ann', broken)];
+    const original = linked(`a@x.y, a@x.y, ${broken}`);
+    expect(syncOne(original)).toBe(original);
+  });
+
+  it('are written once when another address is added', () => {
+    contacts = [person('c1', 'Ann', 'b@x.y')];
+    expect(syncOne(linked(`a@x.y, ${broken}`))).toBe(linked('a@x.y, b@x.y'));
+  });
+
+  it('still identify the person', () => {
+    contacts = [person('c1', 'Ann Old', broken)];
+    expect(syncOne('# Ann New\nEmail:: a@x.y\n')).toContain('people/c1\n');
+  });
+});
