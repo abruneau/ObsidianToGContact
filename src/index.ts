@@ -20,10 +20,16 @@ import {
   ContactRetrievalError,
   ContactSearchError,
   FileOperationError,
+  GooglePeopleApiError,
 } from './errors';
 import { Settings } from './settings';
 
 const settings = new Settings();
+
+const UPDATE_FIELDS =
+  'names,emailAddresses,phoneNumbers,urls,organizations,userDefined';
+
+let searchIsWarm = false;
 
 function onOpen(): void {
   settings.init();
@@ -186,7 +192,7 @@ function processFiles(
       const file = files.next();
       const o = new Obsidian.Contact(file);
       Log.info(`Processing file: ${file.getName()}`);
-      const g = findGoogleContact(o.id, o.emails?.[0], o.name);
+      const g = findGoogleContact(o);
       if (g) {
         merge(o, g);
       } else {
@@ -196,11 +202,7 @@ function processFiles(
     } catch (error: any) {
       if (error instanceof FileOperationError) {
         Log.error(`File operation failed: ${error.message}`);
-      } else if (
-        error instanceof ContactCreationError ||
-        error instanceof ContactRetrievalError ||
-        error instanceof ContactSearchError
-      ) {
+      } else if (error instanceof GooglePeopleApiError) {
         Log.error(`Google People API error: ${error.message}`);
       } else {
         Log.error(`Unexpected error: ${error.message}`);
@@ -287,33 +289,24 @@ function createGoogleContact(o: Obsidian.Contact): void {
 }
 
 /**
- * Compares two lists of strings to determine which one should be used.
- *
- * @param a - First list of strings
- * @param b - Second list of strings
- * @returns -1 if a should be used, 1 if b should be used, 0 if either can be used
- */
-function compareList(a: string[], b: string[]): number {
-  if (!a || a.length === 0) return b && b.length > 0 ? 1 : 0;
-  if (!b || b.length === 0) return a.length > 0 ? -1 : 0;
-  return 0;
-}
-
-/**
- * Merges an Obsidian contact with a Google Contact.
+ * Merges an Obsidian contact with a Google Contact, and saves both.
  *
  * The merge strategy:
  * 1. Always uses the Obsidian name
- * 2. Uses the list with more items for emails and phones
- * 3. Preserves existing data if one source is missing it
+ * 2. Combines the emails and phones of both sides
+ * 3. Fills the other fields on the side where they are missing
+ *
+ * Google is updated first, so a failed update leaves the note as it was.
  *
  * @param o - The Obsidian contact
  * @param g - The Google Contact
+ * @throws {GooglePeopleApiError} If the Google Contact cannot be updated
  */
 function merge(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
+  const before = JSON.stringify(g);
   mergeName(o, g);
   mergeLinkedIn(o, g);
   mergeManager(o, g);
@@ -321,9 +314,26 @@ function merge(
   mergeEmails(o, g);
   mergePhones(o, g);
 
+  if (JSON.stringify(g) !== before) updateGoogleContact(g);
+
   o.id = g.resourceName;
   o.update();
   o.save();
+}
+
+function updateGoogleContact(g: GoogleAppsScript.People.Schema.Person): void {
+  try {
+    People.People!.updateContact(g, g.resourceName!, {
+      updatePersonFields: UPDATE_FIELDS,
+    });
+    Log.debug(settings, 'Google Contact updated: ' + g.resourceName);
+  } catch (error: any) {
+    throw new GooglePeopleApiError(
+      `Failed to update contact ${g.resourceName}: ${error.message}`,
+      'updateContact',
+      error.statusCode || 500
+    );
+  }
 }
 
 /**
@@ -336,7 +346,20 @@ function mergeName(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  g.names = [{ givenName: o.name }];
+  if (!isSameName(g.names?.[0]?.displayName, o.name)) {
+    g.names = [{ givenName: o.name }];
+  }
+}
+
+function isSameName(a: string | undefined, b: string | undefined): boolean {
+  const normalize = (name = '') =>
+    name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  return normalize(a) === normalize(b);
 }
 
 /**
@@ -368,10 +391,10 @@ function mergeManager(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  const gManager = g.biographies?.find(b => b.contentType === 'manager');
+  const gManager = g.userDefined?.find(field => field.key === 'manager');
   if (o.manager && !gManager) {
-    g.biographies = g.biographies || [];
-    g.biographies.push({ contentType: 'manager', value: o.manager });
+    g.userDefined = g.userDefined || [];
+    g.userDefined.push({ key: 'manager', value: o.manager });
   } else if (gManager && !o.manager) {
     o.manager = gManager.value;
   }
@@ -387,18 +410,22 @@ function mergeCompany(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  const gCompany = g.organizations?.find(org => org.current);
-  if (o.company && !gCompany) {
+  const gCompany =
+    g.organizations?.find(org => org.current) ?? g.organizations?.[0];
+  if ((o.company?.length || o.role || o.team) && !gCompany) {
     g.organizations = g.organizations || [];
     g.organizations.push({
-      name: o.company.join(', '),
+      name: o.company?.join(', '),
       title: o.role,
       department: o.team,
       current: true,
     });
   } else if (gCompany) {
-    if (gCompany.name && !o.company) {
+    if (gCompany.name && !o.company?.length) {
       o.company = gCompany.name.split(', ');
+    }
+    if (o.company?.length && !gCompany.name) {
+      gCompany.name = o.company.join(', ');
     }
     if (!o.role && gCompany.title) {
       o.role = gCompany.title;
@@ -416,8 +443,7 @@ function mergeCompany(
 }
 
 /**
- * Merges the email addresses between the Obsidian contact and Google Contact.
- * Uses the list with more items, or the Obsidian list if they have the same number.
+ * Combines the email addresses of both sides.
  *
  * @param o - The Obsidian contact
  * @param g - The Google Contact
@@ -426,25 +452,22 @@ function mergeEmails(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  const eCompare = compareList(
-    o.emails || [],
-    g.emailAddresses
-      ?.map(e => e.value)
-      .filter((v): v is string => v !== undefined) || []
+  const missing = findMissing(o.emails, g.emailAddresses, email =>
+    email.trim().toLowerCase()
   );
-  if (eCompare <= 0) {
-    g.emailAddresses = (o.emails || []).map(email => ({ value: email }));
-  } else if (eCompare > 0) {
-    o.emails =
-      g.emailAddresses
-        ?.map(e => e.value)
-        .filter((v): v is string => v !== undefined) || [];
+  if (missing.inGoogle.length > 0) {
+    g.emailAddresses = [
+      ...(g.emailAddresses || []),
+      ...missing.inGoogle.map(value => ({ value })),
+    ];
+  }
+  if (missing.inNote.length > 0) {
+    o.emails = [...(o.emails || []), ...missing.inNote];
   }
 }
 
 /**
- * Merges the phone numbers between the Obsidian contact and Google Contact.
- * Uses the list with more items, or the Obsidian list if they have the same number.
+ * Combines the phone numbers of both sides.
  *
  * @param o - The Obsidian contact
  * @param g - The Google Contact
@@ -453,122 +476,160 @@ function mergePhones(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  const pCompare = compareList(
-    o.phone || [],
-    g.phoneNumbers
-      ?.map(p => p.value)
-      .filter((v): v is string => v !== undefined) || []
+  // The last 9 digits are the same in 06 39 98 44 67 and +33 6 39 98 44 67.
+  const missing = findMissing(o.phone, g.phoneNumbers, phone =>
+    phone.replace(/\D/g, '').slice(-9)
   );
-  if (pCompare <= 0) {
-    g.phoneNumbers = (o.phone || []).map(phone => ({ value: phone }));
-  } else if (pCompare > 0) {
-    o.phone =
-      g.phoneNumbers
-        ?.map(p => p.value)
-        .filter((v): v is string => v !== undefined) || [];
+  if (missing.inGoogle.length > 0) {
+    g.phoneNumbers = [
+      ...(g.phoneNumbers || []),
+      ...missing.inGoogle.map(value => ({ value })),
+    ];
+  }
+  if (missing.inNote.length > 0) {
+    o.phone = [...(o.phone || []), ...missing.inNote];
   }
 }
 
+function findMissing(
+  noteValues: string[] = [],
+  googleEntries: { value?: string }[] = [],
+  toKey: (value: string) => string
+): { inGoogle: string[]; inNote: string[] } {
+  const googleValues = googleEntries.flatMap(entry => entry.value || []);
+  const missingFrom = (known: string[], values: string[]) => {
+    const seen = new Set(known.map(toKey));
+    return values.filter(value => {
+      const key = toKey(value);
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  return {
+    inGoogle: missingFrom(googleValues, noteValues),
+    inNote: missingFrom(noteValues, googleValues),
+  };
+}
+
 /**
- * Finds a Google Contact by ID, email, or name.
+ * Finds the Google Contact of a note by its stored ID, then by exact email,
+ * then by name if only one contact has it.
  *
- * @param id - The Google Contact ID
- * @param email - The email address to search for
- * @param name - The contact name to search for as a last resort
+ * @param o - The Obsidian contact
  * @returns The found Google Contact or null if not found
- * @throws {ContactRetrievalError} If retrieving by ID fails
- * @throws {ContactSearchError} If searching by email fails
+ * @throws {ContactRetrievalError} If the lookup fails, or the stored ID is somebody else's
+ * @throws {ContactSearchError} If the search fails
  */
 function findGoogleContact(
-  id: string | undefined,
-  email: string | undefined,
-  name: string | undefined
+  o: Obsidian.Contact
 ): GoogleAppsScript.People.Schema.Person | null {
-  const peopleService = People.People;
-  if (!peopleService) {
-    throw new Error('People service is not available');
-  }
-  if (id) {
-    try {
-      const contact = peopleService.get(id, {
-        personFields:
-          'memberships,names,emailAddresses,phoneNumbers,urls,biographies,organizations',
-      });
-      Log.debug(settings, 'Google Contact found by ID: ' + id);
+  if (o.id) {
+    const contact = getGoogleContact(
+      o.id.startsWith('people/') ? o.id : `people/${o.id}`
+    );
+    if (contact) {
+      assertSamePerson(o, contact);
       return contact;
-    } catch (error: any) {
-      Log.info(
-        `Stale contact ID ${id}: ${error.message}. Falling back to email/name search.`
-      );
     }
+    Log.info(`Stale contact ID ${o.id}. Falling back to email/name search.`);
   }
 
-  if (email && email.length > 0) {
-    try {
-      const response = peopleService.searchContacts({
-        query: email,
-        pageSize: 1,
-        readMask:
-          'memberships,names,emailAddresses,phoneNumbers,urls,biographies,organizations',
-      });
-      if (
-        response &&
-        response.results &&
-        response.results.length > 0 &&
-        response.results[0].person
-      ) {
-        Log.debug(
-          settings,
-          'Google Contact found by email: ' +
-            response.results[0].person.resourceName
-        );
-        return response.results[0].person;
-      } else {
-        Log.debug(settings, 'No Google Contact found for email: ' + email);
-      }
-    } catch (error: any) {
-      const statusCode = error.statusCode || 500;
-      throw new ContactSearchError(
-        `Failed to search contact with email ${email}: ${error.message}`,
-        statusCode
-      );
-    }
+  const email = o.emails?.[0];
+  if (email) {
+    const matches = searchGoogleContacts(email).filter(person =>
+      hasEmail(person, email)
+    );
+    const match =
+      matches.find(person =>
+        isSameName(person.names?.[0]?.displayName, o.name)
+      ) ?? matches[0];
+    if (match) return getGoogleContact(match.resourceName!);
   }
 
-  if (name && name.length > 0) {
-    try {
-      const response = peopleService.searchContacts({
-        query: name,
-        pageSize: 5,
-        readMask:
-          'memberships,names,emailAddresses,phoneNumbers,urls,biographies,organizations',
-      });
-      if (response && response.results && response.results.length > 0) {
-        const exactMatch = response.results.find(r => {
-          const displayName = r.person?.names?.[0]?.displayName;
-          return (
-            displayName && displayName.toLowerCase() === name.toLowerCase()
-          );
-        });
-        if (exactMatch?.person) {
-          Log.debug(
-            settings,
-            'Google Contact found by name: ' + exactMatch.person.resourceName
-          );
-          return exactMatch.person;
-        }
-      }
-      Log.debug(settings, 'No Google Contact found for name: ' + name);
-    } catch (error: any) {
-      const statusCode = error.statusCode || 500;
-      throw new ContactSearchError(
-        `Failed to search contact with name ${name}: ${error.message}`,
-        statusCode
-      );
-    }
-  }
+  const namesakes = searchGoogleContacts(o.name).filter(person =>
+    isSameName(person.names?.[0]?.displayName, o.name)
+  );
+  return namesakes.length === 1
+    ? getGoogleContact(namesakes[0].resourceName!)
+    : null;
+}
 
-  return null;
+function hasEmail(
+  person: GoogleAppsScript.People.Schema.Person,
+  email: string
+): boolean {
+  return !!person.emailAddresses?.some(
+    entry => entry.value?.toLowerCase() === email.toLowerCase()
+  );
+}
+
+/**
+ * Stops the sync of a note whose stored ID points to another person: merging
+ * would mix the emails and phones of the two.
+ */
+function assertSamePerson(
+  o: Obsidian.Contact,
+  g: GoogleAppsScript.People.Schema.Person
+): void {
+  const googleName = g.names?.[0]?.displayName;
+  if (!googleName || isSameName(googleName, o.name)) return;
+  if (o.emails?.some(email => hasEmail(g, email))) return;
+  throw new ContactRetrievalError(
+    `${o.name} is linked to ${g.resourceName}, which belongs to ${googleName}. Clear gcontact_id in the note if this is wrong.`
+  );
+}
+
+/**
+ * Gets the contact data of a person, without the profile data Google adds to it.
+ *
+ * @returns The contact, or null if the name is malformed or no longer exists
+ */
+function getGoogleContact(
+  resourceName: string
+): GoogleAppsScript.People.Schema.Person | null {
+  try {
+    return People.People!.get(resourceName, {
+      personFields: `${UPDATE_FIELDS},metadata`,
+      sources: ['READ_SOURCE_TYPE_CONTACT'],
+    });
+  } catch (error: any) {
+    if (
+      [400, 404].includes(error.details?.code) ||
+      /not found|invalid/i.test(error.message)
+    ) {
+      return null;
+    }
+    throw new ContactRetrievalError(
+      `Failed to get contact ${resourceName}: ${error.message}`,
+      error.details?.code
+    );
+  }
+}
+
+function searchGoogleContacts(
+  query: string
+): GoogleAppsScript.People.Schema.Person[] {
+  const search = (text: string) =>
+    People.People!.searchContacts({
+      query: text,
+      pageSize: 30,
+      readMask: 'names,emailAddresses',
+    });
+  try {
+    if (!searchIsWarm) {
+      // Google asks for an empty search first, to refresh its search cache.
+      search('');
+      Utilities.sleep(3000);
+      searchIsWarm = true;
+    }
+    return (search(query).results || []).flatMap(result => result.person || []);
+  } catch (error: any) {
+    throw new ContactSearchError(
+      `Failed to search contact ${query}: ${error.message}`,
+      error.details?.code
+    );
+  }
 }
 
 /**
@@ -587,7 +648,7 @@ function processSingleContact(fileId: string): void {
 
     Log.info(`Processing single file: ${file.getName()}`);
     const o = new Obsidian.Contact(file);
-    const g = findGoogleContact(o.id, o.emails?.[0], o.name);
+    const g = findGoogleContact(o);
 
     if (g) {
       merge(o, g);
@@ -599,11 +660,7 @@ function processSingleContact(fileId: string): void {
   } catch (error: any) {
     if (error instanceof FileOperationError) {
       Log.error(`File operation failed: ${error.message}`);
-    } else if (
-      error instanceof ContactCreationError ||
-      error instanceof ContactRetrievalError ||
-      error instanceof ContactSearchError
-    ) {
+    } else if (error instanceof GooglePeopleApiError) {
       Log.error(`Google People API error: ${error.message}`);
     } else {
       Log.error(`Unexpected error: ${error.message}`);

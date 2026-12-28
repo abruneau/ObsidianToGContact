@@ -195,6 +195,98 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks());
 
+describe('finding the Google contact', () => {
+  it.each(['people/c1', 'c1'])('accepts the ID %s', id => {
+    contacts = [person('c1', 'Ann')];
+    syncOne(`---\ngcontact_id: ${id}\n---\n# Ann\n`);
+    expect(calls).toEqual(['get people/c1']);
+  });
+
+  it('warms up the search once, before the first real query', () => {
+    notes = [new FakeNote('# Ann\nEmail:: a@x.y\n'), new FakeNote('# Bob\n')];
+    loadSync().main();
+    expect(calls).toEqual([
+      'search ',
+      'sleep',
+      'search a@x.y',
+      'search Ann',
+      'create Ann',
+      'search Bob',
+      'create Bob',
+    ]);
+  });
+
+  it('ignores prefix matches on another address', () => {
+    contacts = [person('zed', 'Zed', 'bob@x.y.com')];
+    expect(syncOne('# Bob\nEmail:: bob@x.y\n')).toContain('people/new1');
+  });
+
+  it('matches the address regardless of case', () => {
+    contacts = [person('zed', 'Zed', 'z@x.y'), person('bob', 'Bob', 'Bob@X.y')];
+    expect(syncOne('# Bob\nEmail:: bob@x.y\n')).toContain('people/bob');
+  });
+
+  it('falls back to a name only when it is unique', () => {
+    contacts = [person('b1', 'Bob')];
+    expect(syncOne('# Bob\n')).toContain('people/b1');
+    contacts = [person('b1', 'Bob'), person('b2', 'Bob')];
+    expect(syncOne('# Bob\n')).toContain('people/new2');
+  });
+
+  it('searches again when the stored ID no longer exists', () => {
+    contacts = [person('b1', 'Bob')];
+    expect(syncOne('---\ngcontact_id: people/gone\n---\n# Bob\n')).toContain(
+      'gcontact_id: people/b1'
+    );
+  });
+
+  it('searches again when the stored ID is malformed', () => {
+    contacts = [person('b1', 'Bob')];
+    const get = (global as any).People.People.get;
+    (global as any).People.People.get = (name: string) => {
+      if (name === 'people/junk') {
+        throw new Error('Request contains an invalid argument.');
+      }
+      return get(name);
+    };
+    expect(syncOne('---\ngcontact_id: junk\n---\n# Bob\n')).toContain(
+      'gcontact_id: people/b1'
+    );
+  });
+
+  it('does not search or create when the lookup fails for another reason', () => {
+    (global as any).People.People.get = () => {
+      throw new Error('Quota exceeded');
+    };
+    expect(() => syncOne('---\ngcontact_id: people/c1\n---\n# Bob\n')).toThrow(
+      'Quota exceeded'
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a stored ID that belongs to somebody else', () => {
+    contacts = [person('zed', 'Zed', 'z@x.y')];
+    expect(() =>
+      syncOne('---\ngcontact_id: people/zed\n---\n# Bob\nEmail:: b@x.y\n')
+    ).toThrow('belongs to Zed');
+    expect(updates).toEqual([]);
+  });
+
+  it('accepts a renamed contact that shares an address', () => {
+    contacts = [person('c1', 'Ann Old', 'a@x.y')];
+    syncOne('---\ngcontact_id: people/c1\n---\n# Ann New\nEmail:: a@x.y\n');
+    expect(updates[0].person.names).toEqual([{ givenName: 'Ann New' }]);
+  });
+
+  it('does not create a second contact after a failed save', () => {
+    notes = [new FakeNote('# Ann\n', true)];
+    loadSync().main();
+    notes[0].failSave = false;
+    loadSync().main();
+    expect(calls.filter(call => call.startsWith('create'))).toHaveLength(1);
+  });
+});
+
 describe('resuming and resetting', () => {
   const five = () => [1, 2, 3, 4, 5].map(i => new FakeNote(`# P${i}\n`));
 
@@ -238,5 +330,85 @@ describe('resuming and resetting', () => {
     expect(queries).toEqual(["modifiedDate > '1970-01-01'"]);
     expect(triggers).toEqual(['daily']);
     expect(props.lastToken).toBeUndefined();
+  });
+});
+
+describe('updating the Google contact', () => {
+  const linked = (body: string) =>
+    `---\ngcontact_id: people/c1\n---\n# Ann\n${body}`;
+
+  it('combines emails on both sides and keeps Google labels', () => {
+    contacts = [person('c1', 'Ann', 'old@x.y')];
+    const note = syncOne(linked('Email:: new@x.y, OLD@x.y\n'));
+    expect(updates[0].person.emailAddresses).toEqual([
+      { value: 'old@x.y', type: 'work' },
+      { value: 'new@x.y' },
+    ]);
+    expect(note).toContain('Email:: new@x.y, OLD@x.y\n');
+
+    contacts = [person('c1', 'Ann', 'google@x.y')];
+    expect(syncOne(linked('Email:: note@x.y\n'))).toContain(
+      'Email:: note@x.y, google@x.y\n'
+    );
+  });
+
+  it('treats national and international forms as one phone number', () => {
+    contacts = [
+      person('c1', 'Ann', undefined, {
+        phoneNumbers: [
+          { value: '+33 6 39 98 44 67' },
+          { value: '+1 555 0100' },
+        ],
+      }),
+    ];
+    const note = syncOne(linked('Phone:: 06 39 98 44 67, 01 02 03 04 05\n'));
+    expect(updates[0].person.phoneNumbers?.map(p => p.value)).toEqual([
+      '+33 6 39 98 44 67',
+      '+1 555 0100',
+      '01 02 03 04 05',
+    ]);
+    expect(note).toContain(
+      'Phone:: 06 39 98 44 67, 01 02 03 04 05, +1 555 0100\n'
+    );
+  });
+
+  it('sends the etag and a field mask', () => {
+    contacts = [person('c1', 'Ann')];
+    syncOne(linked('Role:: CTO\nManager:: [[Zed]]\n'));
+    expect(updates[0].name).toBe('people/c1');
+    expect(updates[0].person.etag).toBe('etag-c1');
+    expect(updates[0].options.updatePersonFields).toBe(
+      'names,emailAddresses,phoneNumbers,urls,organizations,userDefined'
+    );
+    expect(updates[0].person.userDefined).toEqual([
+      { key: 'manager', value: 'Zed' },
+    ]);
+  });
+
+  it('fills an organization that lacks fields instead of adding a second', () => {
+    contacts = [
+      person('c1', 'Ann', undefined, { organizations: [{ title: 'CEO' }] }),
+    ];
+    const note = syncOne(linked('Company:: [[Acme]]\nRole::\n'));
+    expect(updates[0].person.organizations).toEqual([
+      { title: 'CEO', name: 'Acme' },
+    ]);
+    expect(note).toContain('Role:: CEO');
+  });
+
+  it('does not call Google when nothing differs', () => {
+    contacts = [person('c1', 'Ann', 'a@x.y')];
+    syncOne(linked('Email:: a@x.y\n'));
+    expect(updates).toEqual([]);
+  });
+
+  it('leaves the note alone when the Google update fails', () => {
+    contacts = [person('c1', 'Ann', 'google@x.y')];
+    (global as any).People.People.updateContact = () => {
+      throw new Error('Quota exceeded');
+    };
+    const original = linked('Email:: note@x.y\n');
+    expect(() => syncOne(original)).toThrow('Quota exceeded');
+    expect(notes[0].content).toBe(original);
   });
 });

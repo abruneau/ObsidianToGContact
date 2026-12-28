@@ -76,7 +76,7 @@ The application uses a Google Sheet for configuration. After deployment, a "Sett
 |---------|-------------|---------|
 | `FOLDER` | Google Drive folder ID containing contact files | Required |
 | `BATCH_SIZE` | Number of files to process in each batch | 20 |
-| `RESET` | Reset all properties (Yes/No) | No |
+| `RESET` | Set to Yes to process every file again. Turns itself back to No | No |
 
 ### Setting up the Folder ID
 
@@ -90,7 +90,7 @@ Your Obsidian contact files should follow this format:
 
 ```markdown
 ---
-gcontact_id: 12345  # Optional: Google Contact ID for existing contacts
+gcontact_id: people/c12345
 title: John Doe
 date_created: 2022-11-10 10:24
 tags:
@@ -145,13 +145,16 @@ The script follows this logic for each contact:
 
 1. **Search for Existing Contact**: Looks for existing Google Contact by:
    - Google Contact ID (if present in the markdown)
-   - Email address (if no ID is found)
+   - Exact email address (first one in the note)
+   - Name, if only one Google Contact has it
+
+   A note is skipped, with an error in the log, when its ID belongs to a contact with another name and no email in common.
 
 2. **Create or Update**:
-   - If contact exists: Merge new information with existing contact
+   - If contact exists: use the note's name, combine emails and phones on both sides, and fill the other fields where they are missing. An email or phone has to be removed on both sides, or it comes back
    - If contact doesn't exist: Create new Google Contact
 
-3. **Update Markdown**: Adds the Google Contact ID to the markdown file for future syncs
+3. **Update Markdown**: Adds the Google Contact ID and any new values. Only the lines of the contact fields are edited
 
 ## Development
 
