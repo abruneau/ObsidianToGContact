@@ -49,12 +49,6 @@ ObsidianToGContact/
 │   ├── project-scan-report.json  # Workflow state
 │   └── [Generated documentation files]
 │
-├── .cursor/                    # 🤖 AI-assisted development configuration
-│   └── commands/              # BMAD workflow commands
-│
-├── _bmad/                      # 🛠️ BMAD framework files
-│   └── [Framework resources]
-│
 ├── appsscript.json            # 🔧 Google Apps Script manifest
 │   # Defines: OAuth scopes, People API v1, timezone, V8 runtime
 │

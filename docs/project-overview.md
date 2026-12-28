@@ -61,7 +61,6 @@ ObsidianToGContact/
 ├── test/                  # Comprehensive test suite (4 test files)
 ├── dist/                  # Build output (deployed to Google Apps Script)
 ├── docs/                  # Project documentation (this directory)
-├── _bmad/                 # BMAD framework resources
 └── [config files]         # Build, test, and deployment configuration
 ```
 
