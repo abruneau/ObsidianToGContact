@@ -61,21 +61,19 @@ npm install
 ### 4. Deploy the Script
 
 ```bash
-# For development
 npm run deploy
-
-# For production
-npm run deploy:prod
 ```
 
 ## Configuration
 
-The application uses a Google Sheet for configuration. After deployment, a "Settings" sheet will be created with the following configurable parameters:
+The application uses a Google Sheet for configuration. After deployment, open the spreadsheet once to create an empty "Settings" sheet, then add a row for each setting you need:
 
 | Setting | Description | Default |
 |---------|-------------|---------|
 | `FOLDER` | Google Drive folder ID containing contact files | Required |
 | `BATCH_SIZE` | Number of files to process in each batch | 20 |
+| `TRIGGER_DELAY_MS` | Time between two batches, in milliseconds | 600000 |
+| `LOG_DEBUG` | Set to Yes for more logs | No |
 | `RESET` | Set to Yes to process every file again. Turns itself back to No | No |
 
 ### Setting up the Folder ID
@@ -123,12 +121,11 @@ Manager:: [[Jane Smith]]
 
 ### Automatic Sync
 
-The script runs automatically and processes files in batches:
+Add a daily time-driven trigger on `main` in the Apps Script editor: the script does not create it. Each run then starts a pass, or continues the unfinished one:
 
-1. **Scheduled Execution**: The script automatically schedules itself to run periodically
-2. **Incremental Processing**: Only processes files modified since the last run
-3. **Batch Processing**: Processes files in configurable batches to avoid timeouts
-4. **Error Recovery**: Continues processing even if individual files fail
+1. **Batches**: A pass goes through the files modified since the last one, one batch at a time, and schedules its own next batch until it is finished
+2. **Failed notes**: Tried again in the next pass, up to one batch per pass. A note that has to be corrected (no `# Name` heading, somebody else's ID) is only logged, and is picked up once you edit it
+3. **Google limits**: When Google refuses requests, the batch stops and the next run resumes from the same note
 
 ### Manual Processing
 
@@ -145,16 +142,16 @@ The script follows this logic for each contact:
 
 1. **Search for Existing Contact**: Looks for existing Google Contact by:
    - Google Contact ID (if present in the markdown)
-   - Exact email address (first one in the note)
+   - Exact email address (first one in the note) and name
    - Name, if only one Google Contact has it
 
-   A note is skipped, with an error in the log, when its ID belongs to a contact with another name and no email in common.
+   A note is skipped, with an error in the log, when its ID belongs to a contact with another name and no email in common. To find notes of different people that have the same ID, run `node tools/clear-shared-ids.cjs <contacts-path>`, and add `--write` to clear those IDs.
 
 2. **Create or Update**:
    - If contact exists: use the note's name, combine emails and phones on both sides, and use the note's value for the other fields, or Google's if the note has none. An email or phone has to be removed on both sides, or it comes back
    - If contact doesn't exist: Create new Google Contact
 
-3. **Update Markdown**: Adds the Google Contact ID and any new values. Only the lines of the contact fields are edited
+3. **Update Markdown**: Adds the Google Contact ID and any new values. Only the lines of the contact fields are edited. A note you edit during its sync is not overwritten
 
 ## Development
 
@@ -181,11 +178,8 @@ npm run lint
 # Build the project
 npm run build
 
-# Deploy to development
+# Test, build and push to Apps Script
 npm run deploy
-
-# Deploy to production
-npm run deploy:prod
 ```
 
 ### Testing
@@ -227,7 +221,7 @@ The application provides detailed logging for debugging and monitoring:
 - **Google Apps Script Timeout**: Scripts have a 6-minute execution limit
 - **API Quotas**: Google People API has rate limits
 - **File Size**: Large markdown files may cause performance issues
-- **Concurrent Execution**: Only one instance can run at a time
+- **Concurrent Execution**: Only one sync runs at a time. A run that starts during another one is skipped
 
 ## Contributing
 
