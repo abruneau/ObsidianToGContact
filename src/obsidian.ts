@@ -14,11 +14,16 @@
  * limitations under the License.
  */
 import { ContactParsingError, FileOperationError } from './errors';
-import {
-  parseFrontmatter,
-  rebuildFrontmatter,
-  updateFrontmatter,
-} from './frontmatter';
+
+const CONTACT_FIELDS = [
+  'email',
+  'phone',
+  'company',
+  'role',
+  'team',
+  'linkedin',
+  'manager',
+];
 
 namespace Obsidian {
   /**
@@ -147,6 +152,7 @@ namespace Obsidian {
 
     private file: GoogleAppsScript.Drive.File;
     private lines: string[];
+    private savedContent: string;
     private hasProperties = false;
     private propertiesLineStart = -1;
     private propertiesLineEnd = -1;
@@ -162,11 +168,8 @@ namespace Obsidian {
       this.file = file;
       try {
         const content: string = file.getBlob().getDataAsString();
+        this.savedContent = content;
         this.lines = content.split('\n');
-        this.hasProperties = false;
-        this.propertiesLineStart = -1;
-        this.propertiesLineEnd = -1;
-        this.lineOffset = 0;
         this.parseMarkdown();
       } catch (error: unknown) {
         throw new FileOperationError(
@@ -178,184 +181,91 @@ namespace Obsidian {
     }
 
     /**
-     * Parses the markdown content and extracts contact attributes.
+     * Reads the contact name from the first level-1 heading, and the contact
+     * fields from the frontmatter and the `Key:: value` lines.
      *
-     * The method processes each line of the markdown content and performs the following actions:
-     * - If a line contains a `#`, it extracts the name of the contact
-     * - If a line contains `---`, it marks the presence of properties
-     * - If a line contains `gcontact_id`, it extracts the Google Contact ID
-     * - If a line contains `::`, it extracts and assigns various contact attributes
-     *
-     * @throws {ContactParsingError} If the contact name is empty or parsing fails
+     * @throws {ContactParsingError} If the note has no name
      */
     parseMarkdown(): void {
-      try {
-        for (let i = 0; i < this.lines.length; i++) {
-          const line = this.lines[i];
-          if (line.includes('#')) {
-            this.name = line.replace(/^\s*#\s*/, '').trim();
-            if (this.name.length === 0) {
-              throw new ContactParsingError(
-                'Contact name cannot be empty',
-                this.file.getName(),
-                i + 1
-              );
-            }
-          } else if (line.includes('---')) {
-            this.hasProperties = true;
-            if (this.propertiesLineStart === -1) {
-              this.propertiesLineStart = i;
-            } else {
-              this.propertiesLineEnd = i;
-            }
-          } else if (line.includes('::')) {
-            const attribute = extractContactAttribute(line);
-            if (!attribute) continue;
-            this.properties.set(attribute.key, attribute.values, i);
-          }
+      this.name = '';
+      this.properties = new Properties([]);
+      this.locateFrontmatter();
+      this.parseFrontMatter();
+
+      for (let i = this.propertiesLineEnd + 1; i < this.lines.length; i++) {
+        const line = this.lines[i];
+        const heading = line.match(/^\s*#(?:\s+(.*))?$/);
+        if (heading && !this.name) {
+          this.name = (heading[1] ?? '').trim();
+          if (!this.name) break;
+          continue;
         }
-        this.parseFrontMatter();
-      } catch (error: unknown) {
-        if (error instanceof ContactParsingError) {
-          throw error;
-        }
+        const separatorIndex = line.indexOf('::');
+        if (separatorIndex === -1) continue;
+        const key = line.slice(0, separatorIndex).trim();
+        if (!CONTACT_FIELDS.includes(key.toLowerCase())) continue;
+        this.addParsedProperty(
+          new Property(key, extractContactAttribute(line)?.values, i)
+        );
+      }
+
+      if (!this.name) {
         throw new ContactParsingError(
-          `Failed to parse contact: ${error instanceof Error ? error.message : String(error)}`,
+          'Contact name cannot be empty: add a "# Name" heading',
           this.file.getName()
         );
       }
     }
 
+    private locateFrontmatter(): void {
+      const opening = this.lines
+        .join('\n')
+        .match(/^\s*(?:<!--[\s\S]*?-->\s*)?(?=---[ \t\r]*\n)/);
+      const start = opening ? opening[0].split('\n').length - 1 : -1;
+      const end = this.lines.findIndex(
+        (line, i) => i > start && line.trim() === '---'
+      );
+      this.hasProperties = start !== -1 && end !== -1;
+      this.propertiesLineStart = this.hasProperties ? start : -1;
+      this.propertiesLineEnd = this.hasProperties ? end : -1;
+    }
+
     /**
-     * Parses Obsidian front matter from the markdown file using the robust frontmatter parser.
-     * Front matter is enclosed between `---` markers and contains YAML-like key-value pairs.
-     *
-     * Supports:
-     * - Simple key-value pairs: `key: value`
-     * - Arrays: `key: [value1, value2]` or `key:\n  - value1\n  - value2`
-     * - Nested objects: `key:\n  subkey: value`
-     * - Boolean values: `published: true`
-     * - Numeric values: `count: 42`
-     * - Quoted strings: `title: "Hello World"`
-     * - Dates: `date: 2023-12-01`
-     *
-     * @throws {ContactParsingError} If front matter parsing fails
+     * Reads the contact fields of the frontmatter. Values stay as written:
+     * a YAML parser would turn 0639984467 into a number and [[Acme]] into a list.
      */
     parseFrontMatter(): void {
-      try {
-        if (
-          !this.hasProperties ||
-          this.propertiesLineStart === -1 ||
-          this.propertiesLineEnd === -1
-        ) {
-          return; // No front matter to parse
+      if (!this.hasProperties) return;
+      const indent = this.lines[this.propertiesLineStart].search(/\S/);
+
+      for (
+        let i = this.propertiesLineStart + 1;
+        i < this.propertiesLineEnd;
+        i++
+      ) {
+        const match = this.lines[i].slice(indent).match(/^([\w-]+):(.*)$/);
+        if (!match) continue;
+        const key = match[1];
+        if (![...CONTACT_FIELDS, 'gcontact_id'].includes(key.toLowerCase())) {
+          continue;
         }
-
-        // Extract the frontmatter section from the file content
-        const content = this.lines.join('\n');
-        const frontmatterResult = parseFrontmatter(content);
-
-        // Process the parsed frontmatter data
-        this.processFrontmatterData(
-          frontmatterResult.data,
-          this.propertiesLineStart + 1
-        );
-
-        // Log any parsing errors
-        if (frontmatterResult.errors.length > 0) {
-          console.warn(
-            `Frontmatter parsing warnings for ${this.file.getName()}:`,
-            frontmatterResult.errors
-          );
-        }
-      } catch (error: unknown) {
-        throw new ContactParsingError(
-          `Failed to parse front matter: ${error instanceof Error ? error.message : String(error)}`,
-          this.file.getName()
-        );
+        let lineEnd = i;
+        while (/^\s*-\s/.test(this.lines[lineEnd + 1])) lineEnd++;
+        const items = this.lines
+          .slice(i + 1, lineEnd + 1)
+          .map(line => line.replace(/^\s*-\s+/, ''));
+        const values = parseYamlStrings(match[2].trim(), items);
+        this.addParsedProperty(new Property(key, values, i, true, lineEnd));
       }
     }
 
     /**
-     * Processes the parsed frontmatter data and adds it to the properties.
-     *
-     * @param data - The parsed frontmatter data
-     * @param startLine - The starting line number for frontmatter properties
+     * Keeps the first line that has a value when a field is repeated.
      */
-    private processFrontmatterData(
-      data: Record<string, any>,
-      startLine: number
-    ): void {
-      let lineOffset = 0;
-
-      for (const [key, value] of Object.entries(data)) {
-        const values = this.convertValueToStringArray(value);
-        this.properties.set(key, values, startLine + lineOffset, true, false);
-        lineOffset++;
-      }
-    }
-
-    /**
-     * Converts a frontmatter value to a string array format expected by the Properties class.
-     *
-     * @param value - The value to convert
-     * @returns Array of string values
-     */
-    private convertValueToStringArray(value: any): string[] {
-      if (value === null || value === undefined) {
-        return [];
-      }
-
-      if (Array.isArray(value)) {
-        const hadObjectElement = value.some(
-          v => v !== null && typeof v === 'object'
-        );
-        const out = value.map(v => {
-          if (v === null || v === undefined) {
-            return '';
-          }
-          if (typeof v === 'object') {
-            return JSON.stringify(v);
-          }
-          return String(v);
-        });
-        // #region agent log
-        if (hadObjectElement) {
-          const post = (globalThis as { fetch?: typeof fetch }).fetch;
-          if (typeof post === 'function') {
-            post(
-              'http://127.0.0.1:7751/ingest/6dbcf72c-888b-4fa0-99ad-0b0772d3d5b6',
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Debug-Session-Id': 'c12397',
-                },
-                body: JSON.stringify({
-                  sessionId: 'c12397',
-                  hypothesisId: 'A',
-                  location: 'obsidian.ts:convertValueToStringArray',
-                  message:
-                    'frontmatter array had object element(s); normalized to JSON strings',
-                  data: { sample: out.slice(0, 5) },
-                  timestamp: Date.now(),
-                  runId: 'post-fix',
-                }),
-              }
-            ).catch(() => {});
-          }
-        }
-        // #endregion
-        return out;
-      }
-
-      if (typeof value === 'object') {
-        // For complex objects, convert to JSON string
-        return [JSON.stringify(value)];
-      }
-
-      // Convert primitive values to strings
-      return [String(value)];
+    private addParsedProperty(property: Property): void {
+      if (this.properties.get(property.key)?.values?.length) return;
+      property.savedValues = JSON.stringify(property.values ?? []);
+      this.properties.add(property);
     }
 
     /**
@@ -388,8 +298,7 @@ namespace Obsidian {
         'gcontact_id',
         [id ?? ''],
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -399,7 +308,10 @@ namespace Obsidian {
      * @returns Array of email addresses or undefined if not set
      */
     get emails(): string[] | undefined {
-      return this.properties.get('email')?.values;
+      return this.properties
+        .get('email')
+        ?.values?.map(extractEmail)
+        .filter(email => email);
     }
 
     /**
@@ -416,8 +328,7 @@ namespace Obsidian {
         'email',
         emails,
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -444,8 +355,7 @@ namespace Obsidian {
         'phone',
         phone,
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -469,15 +379,14 @@ namespace Obsidian {
     set company(company: string[] | undefined) {
       const currentCompany = this.properties.get('company');
       if (currentCompany) {
-        currentCompany.values = company;
+        currentCompany.values = company?.map(c => `[[${c}]]`);
         return;
       }
       this.properties.set(
         'company',
         company?.map(c => `[[${c}]]`),
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -504,8 +413,7 @@ namespace Obsidian {
         'role',
         role === undefined ? undefined : [role],
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -535,8 +443,7 @@ namespace Obsidian {
         'team',
         team === undefined ? undefined : [team],
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -564,8 +471,7 @@ namespace Obsidian {
         'linkedin',
         linkedin === undefined ? undefined : [linkedin],
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
@@ -595,78 +501,69 @@ namespace Obsidian {
         'manager',
         manager === undefined ? undefined : [manager],
         this.propertiesLineStart + this.lineOffset + 1,
-        true,
-        false
+        true
       );
       this.lineOffset += 1;
     }
 
+    /**
+     * Writes changed fields to their own lines and leaves every other line as is.
+     */
     update(): void {
-      // Build the new frontmatter data
-      const frontmatterData: Record<string, any> = {};
-
-      // Fields that should always be arrays even with one element
-      const arrayFields = ['tags', 'aliases', 'categories'];
-
-      Array.from(this.properties.properties.values())
-        .filter((p: Property) => p.isFrontmatter)
-        .forEach((p: Property) => {
-          if (p.values !== undefined) {
-            // Preserve empty arrays for array fields
-            if (arrayFields.includes(p.key.toLowerCase())) {
-              frontmatterData[p.key] = p.values;
-            } else if (p.values.length > 1) {
-              frontmatterData[p.key] = p.values;
-            } else if (p.values.length === 1) {
-              frontmatterData[p.key] = p.values[0];
-            }
-            // Skip fields with empty non-array values
-          }
-        });
-
-      // Get the current content
-      const currentContent = this.lines.join('\n');
-
-      // Use the robust updateFrontmatter function
-      const updatedContent = updateFrontmatter(
-        currentContent,
-        frontmatterData,
-        {
-          indent: 2,
-          sortKeys: false,
-        }
+      const properties = Array.from(this.properties.properties.values());
+      const added = properties.filter(
+        p => p.savedValues === undefined && p.values?.length
       );
+      const existing = properties
+        .filter(p => p.savedValues !== undefined)
+        .sort((a, b) => b.line - a.line);
 
-      // Update the lines array
-      this.lines = updatedContent.split('\n');
-
-      // Update non-frontmatter properties in the content
-      // Note: After using updateFrontmatter, we need to find the correct line numbers
-      // for non-frontmatter properties since the content structure may have changed
-      Array.from(this.properties.properties.values()).forEach(
-        (property: Property) => {
-          if (!property.isFrontmatter) {
-            // Find the line containing this property by searching for the key::
-            for (let i = 0; i < this.lines.length; i++) {
-              if (this.lines[i].includes(`${property.key}::`)) {
-                this.lines[i] = property.values?.length
-                  ? `${property.key}:: ${property.values.join(', ')}`
-                  : `${property.key}::`;
-                break;
-              }
-            }
-          }
+      for (const property of existing) {
+        const changed =
+          JSON.stringify(property.values ?? []) !== property.savedValues;
+        const line = this.lines[property.line];
+        if (!property.isFrontmatter) {
+          this.lines[property.line] = changed
+            ? replaceBodyValue(line, (property.values ?? []).join(', '))
+            : normalizeBodyLine(line);
+        } else if (changed) {
+          this.lines.splice(
+            property.line,
+            property.lineEnd - property.line + 1,
+            ...formatFrontmatterProperty(property, line.search(/\S/))
+          );
         }
-      );
+      }
+
+      if (added.length > 0) {
+        this.locateFrontmatter();
+        const indent = this.hasProperties
+          ? this.lines[this.propertiesLineStart].search(/\S/)
+          : 0;
+        const newLines = added.flatMap(p =>
+          formatFrontmatterProperty(p, indent)
+        );
+        if (this.hasProperties) {
+          this.lines.splice(this.propertiesLineEnd, 0, ...newLines);
+        } else {
+          this.lines.unshift('---', ...newLines, '---', '');
+        }
+      }
+
+      this.parseMarkdown();
     }
 
     /**
      * Saves the contact information back to the markdown file.
+     * An unchanged note is not written, so its modification date stays the same.
      * @throws {FileOperationError} If the file cannot be written
      */
     save(): void {
+      const content = this.lines.join('\n');
+      if (content === this.savedContent) return;
       try {
-        this.file.setContent(this.lines.join('\n').trim());
+        this.file.setContent(content);
+        this.savedContent = content;
       } catch (error: unknown) {
         throw new FileOperationError(
           `Failed to save file: ${error instanceof Error ? error.message : String(error)}`,
@@ -677,91 +574,107 @@ namespace Obsidian {
     }
   }
 
+  function parseYamlStrings(inline: string, items: string[]): string[] {
+    let raw = items;
+    if (/^\[(?!\[).*\]$/.test(inline)) {
+      raw = inline.slice(1, -1).split(',');
+    } else if (inline) {
+      raw = [inline];
+    }
+    return raw
+      .map(value => cleanUrl(value.trim().replace(/^(["'])(.*)\1$/, '$2')))
+      .filter(value => value && value !== '{}' && value !== 'null');
+  }
+
+  function formatFrontmatterProperty(
+    property: Property,
+    indent: number
+  ): string[] {
+    const pad = ' '.repeat(indent);
+    const values = (property.values ?? []).map(quoteYamlString);
+    if (values.length > 1) {
+      return [
+        `${pad}${property.key}:`,
+        ...values.map(value => `${pad}  - ${value}`),
+      ];
+    }
+    return [`${pad}${property.key}: ${values[0] ?? ''}`.trimEnd()];
+  }
+
+  /**
+   * Quotes text that YAML would read as something else, such as [[links]] or
+   * phone numbers starting with + or 0.
+   */
+  function quoteYamlString(value: string): string {
+    return /^[[\]{}"'#&*!|>%@`]|^[+0]\d+$|: |:$| #/.test(value)
+      ? JSON.stringify(value)
+      : value;
+  }
+
+  function replaceBodyValue(line: string, value: string): string {
+    const lineBreak = line.endsWith('\r') ? '\r' : '';
+    return (
+      `${line.slice(0, line.indexOf('::') + 2)} ${value}`.trimEnd() + lineBreak
+    );
+  }
+
+  function normalizeBodyLine(line: string): string {
+    const value = line.slice(line.indexOf('::') + 2).trim();
+    if (!value) return line;
+    return replaceBodyValue(
+      line,
+      value
+        .split(',')
+        .map(part => part.trim())
+        .map(part => (/^<[^<>]*>$/.test(part) ? cleanUrl(part) : part))
+        .join(', ')
+    );
+  }
+
+  /**
+   * Finds the address in values such as "a@x.commailto:a@x.com", which is what
+   * a [a@x.com](mailto:a@x.com) link becomes once its brackets are removed.
+   */
+  function extractEmail(value: string): string {
+    const address = value.split('mailto:').slice(-1)[0];
+    return address.match(/[^\s<>()[\]:?]+@[^\s<>()[\]:?]+/)?.[0] ?? '';
+  }
+
   export class Property {
-    isFrontmatter: boolean;
-    key: string;
-    values: string[] | undefined;
-    line: number;
-    deleted = false;
+    /** JSON of the values in the note, or undefined if the field is not in it. */
+    savedValues: string | undefined;
 
     constructor(
-      key: string,
-      values: string[] | undefined,
-      line: number,
-      isFrontmatter = false,
-      deleted = false
-    ) {
-      this.key = key;
-      this.values = values;
-      this.line = line;
-      this.isFrontmatter = isFrontmatter;
-      this.deleted = deleted;
-    }
+      public key: string,
+      public values: string[] | undefined,
+      public line: number,
+      public isFrontmatter = false,
+      public lineEnd = line
+    ) {}
   }
 
   export class Properties {
     properties: Map<string, Property> = new Map();
 
     constructor(properties: Property[]) {
-      properties.forEach(property => {
-        this.properties.set(property.key.toLowerCase(), property);
-      });
+      properties.forEach(property => this.add(property));
     }
 
     get(key: string): Property | undefined {
       return this.properties.get(key.toLowerCase());
     }
 
+    add(property: Property): void {
+      this.properties.set(property.key.toLowerCase(), property);
+    }
+
     set(
       key: string,
       values: string[] | undefined,
       line: number,
-      isFrontmatter = false,
-      deleted = false
+      isFrontmatter = false
     ): void {
-      this.properties.set(
-        key.toLowerCase(),
-        new Property(key, values, line, isFrontmatter, deleted)
-      );
-    }
-
-    delete(key: string): void {
-      const property = this.properties.get(key.toLowerCase());
-      if (property) {
-        property.deleted = true;
-      }
-    }
-
-    buildFrontMatter(): string[] {
-      // Convert properties to a data object for the rebuild function
-      const data: Record<string, any> = {};
-
-      // Fields that should always be arrays even with one element
-      const arrayFields = ['tags', 'aliases', 'categories'];
-
-      Array.from(this.properties.values())
-        .filter((p: Property) => p.isFrontmatter)
-        .forEach((p: Property) => {
-          if (p.values !== undefined) {
-            // Preserve empty arrays for array fields
-            if (arrayFields.includes(p.key.toLowerCase())) {
-              data[p.key] = p.values;
-            } else if (p.values.length > 1) {
-              data[p.key] = p.values;
-            } else if (p.values.length === 1) {
-              data[p.key] = p.values[0];
-            }
-            // Skip fields with empty non-array values
-          }
-        });
-
-      // Use the robust rebuild function
-      const yaml = rebuildFrontmatter(data, {
-        indent: 2,
-        sortKeys: false,
-      });
-
-      return yaml.split('\n');
+      this.add(new Property(key, values, line, isFrontmatter));
     }
   }
 }

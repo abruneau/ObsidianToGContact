@@ -21,7 +21,7 @@ global.DriveApp = {
 } as any;
 
 describe('Frontmatter tags with object-shaped list items', () => {
-  it('should serialize nested YAML tag entries as JSON, not [object Object]', () => {
+  it('should leave nested YAML tag entries as written', () => {
     const mockContent = `---
 tags:
   - contacts
@@ -43,8 +43,10 @@ tags:
     contact.id = 'people/x';
     contact.update();
 
-    const content = (contact as unknown as { lines: string[] }).lines.join('\n');
+    const content = (contact as unknown as { lines: string[] }).lines.join(
+      '\n'
+    );
     expect(content).not.toContain('[object Object]');
-    expect(content).toContain('{"nested":true}');
+    expect(content).toContain('tags:\n  - contacts\n  - nested: true\n');
   });
 });
