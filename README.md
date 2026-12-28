@@ -151,7 +151,7 @@ The script follows this logic for each contact:
    A note is skipped, with an error in the log, when its ID belongs to a contact with another name and no email in common.
 
 2. **Create or Update**:
-   - If contact exists: use the note's name, combine emails and phones on both sides, and fill the other fields where they are missing. An email or phone has to be removed on both sides, or it comes back
+   - If contact exists: use the note's name, combine emails and phones on both sides, and use the note's value for the other fields, or Google's if the note has none. An email or phone has to be removed on both sides, or it comes back
    - If contact doesn't exist: Create new Google Contact
 
 3. **Update Markdown**: Adds the Google Contact ID and any new values. Only the lines of the contact fields are edited

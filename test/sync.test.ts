@@ -396,6 +396,46 @@ describe('updating the Google contact', () => {
     expect(note).toContain('Role:: CEO');
   });
 
+  it('lets the note win for the other fields and keeps unrelated entries', () => {
+    contacts = [
+      person('c1', 'Ann', undefined, {
+        organizations: [
+          { name: 'Old', title: 'Dev', department: 'A', current: true },
+        ],
+        urls: [
+          { type: 'blog', value: 'https://ann.dev' },
+          { type: 'linkedin', value: 'https://l.com/old' },
+        ],
+        userDefined: [
+          { key: 'manager', value: 'Zed' },
+          { key: 'city', value: 'Rennes' },
+        ],
+      }),
+    ];
+    const original = linked(
+      'Company:: [[Acme]], [[Beta]]\nRole:: Head of Cloud, Data\nTeam:: [[Core]]\nLinkedin:: https://l.com/new\nManager:: [[Eve]]\n'
+    );
+    expect(syncOne(original)).toBe(original);
+    expect(updates[0].person).toMatchObject({
+      organizations: [
+        {
+          name: 'Acme, Beta',
+          title: 'Head of Cloud, Data',
+          department: 'Core',
+          current: true,
+        },
+      ],
+      urls: [
+        { type: 'blog', value: 'https://ann.dev' },
+        { type: 'linkedin', value: 'https://l.com/new' },
+      ],
+      userDefined: [
+        { key: 'manager', value: 'Eve' },
+        { key: 'city', value: 'Rennes' },
+      ],
+    });
+  });
+
   it('does not call Google when nothing differs', () => {
     contacts = [person('c1', 'Ann', 'a@x.y')];
     syncOne(linked('Email:: a@x.y\n'));

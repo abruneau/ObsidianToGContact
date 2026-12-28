@@ -294,7 +294,7 @@ function createGoogleContact(o: Obsidian.Contact): void {
  * The merge strategy:
  * 1. Always uses the Obsidian name
  * 2. Combines the emails and phones of both sides
- * 3. Fills the other fields on the side where they are missing
+ * 3. Uses the Obsidian value of the other fields, or Google's if the note has none
  *
  * Google is updated first, so a failed update leaves the note as it was.
  *
@@ -373,11 +373,12 @@ function mergeLinkedIn(
   g: GoogleAppsScript.People.Schema.Person
 ): void {
   const gLinkedin = g.urls?.find(u => u.type === 'linkedin');
-  if (o.linkedin && !gLinkedin) {
-    g.urls = g.urls || [];
-    g.urls.push({ type: 'linkedin', value: o.linkedin });
-  } else if (gLinkedin && !o.linkedin) {
-    o.linkedin = gLinkedin.value;
+  if (!o.linkedin) {
+    if (gLinkedin) o.linkedin = gLinkedin.value;
+  } else if (gLinkedin) {
+    gLinkedin.value = o.linkedin;
+  } else {
+    g.urls = [...(g.urls || []), { type: 'linkedin', value: o.linkedin }];
   }
 }
 
@@ -392,11 +393,15 @@ function mergeManager(
   g: GoogleAppsScript.People.Schema.Person
 ): void {
   const gManager = g.userDefined?.find(field => field.key === 'manager');
-  if (o.manager && !gManager) {
-    g.userDefined = g.userDefined || [];
-    g.userDefined.push({ key: 'manager', value: o.manager });
-  } else if (gManager && !o.manager) {
-    o.manager = gManager.value;
+  if (!o.manager) {
+    if (gManager) o.manager = gManager.value;
+  } else if (gManager) {
+    gManager.value = o.manager;
+  } else {
+    g.userDefined = [
+      ...(g.userDefined || []),
+      { key: 'manager', value: o.manager },
+    ];
   }
 }
 
@@ -421,23 +426,20 @@ function mergeCompany(
       current: true,
     });
   } else if (gCompany) {
-    if (gCompany.name && !o.company?.length) {
+    if (o.company?.length) {
+      gCompany.name = o.company.join(', ');
+    } else if (gCompany.name) {
       o.company = gCompany.name.split(', ');
     }
-    if (o.company?.length && !gCompany.name) {
-      gCompany.name = o.company.join(', ');
-    }
-    if (!o.role && gCompany.title) {
+    if (o.role) {
+      gCompany.title = o.role;
+    } else if (gCompany.title) {
       o.role = gCompany.title;
     }
-    if (o.role && !gCompany.title) {
-      gCompany.title = o.role;
-    }
-    if (!o.team && gCompany.department) {
-      o.team = gCompany.department;
-    }
-    if (o.team && !gCompany.department) {
+    if (o.team) {
       gCompany.department = o.team;
+    } else if (gCompany.department) {
+      o.team = gCompany.department;
     }
   }
 }

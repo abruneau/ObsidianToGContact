@@ -139,6 +139,15 @@ describe('messy values', () => {
     expect(contact.emails).toEqual(['a@x.com', 'b@x.y', 'c@x.y', 'd@x.y']);
   });
 
+  it('reads several links, and links containing a comma', () => {
+    const { contact } = openNote(
+      '# Ann\nCompany:: [[Orgs/Acme|Acme]], [[Beta, Inc]]\nTeam:: [[Core]], [[Data]]\nManager:: [[Smith, Eve]]\n'
+    );
+    expect(contact.company?.join(', ')).toBe('Acme, Beta, Inc');
+    expect(contact.team).toBe('Core, Data');
+    expect(contact.manager).toBe('Smith, Eve');
+  });
+
   it('leaves a partly wrapped URL alone', () => {
     const original =
       '---\ngcontact_id: people/c1\n---\n# Ann\nLinkedin:: <https://l.com/in/a>%20<b>x\n';

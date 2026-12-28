@@ -368,7 +368,7 @@ namespace Obsidian {
     get company(): string[] | undefined {
       const values = this.properties.get('company')?.values;
       if (!values) return undefined;
-      return values.map(v => extractObsidianLinkText(v));
+      return values.map(removeLinkBrackets);
     }
 
     /**
@@ -396,7 +396,7 @@ namespace Obsidian {
      * @returns The role or undefined if not set
      */
     get role(): string | undefined {
-      return this.properties.get('role')?.values?.[0];
+      return this.properties.get('role')?.values?.join(', ');
     }
 
     /**
@@ -424,9 +424,9 @@ namespace Obsidian {
      * @returns The team (clean text) or undefined if not set
      */
     get team(): string | undefined {
-      const value = this.properties.get('team')?.values?.[0];
+      const value = this.properties.get('team')?.values?.join(', ');
       if (value === undefined) return undefined;
-      return extractObsidianLinkText(value);
+      return removeLinkBrackets(value);
     }
 
     /**
@@ -482,9 +482,9 @@ namespace Obsidian {
      * @returns The manager (clean text) or undefined if not set
      */
     get manager(): string | undefined {
-      const value = this.properties.get('manager')?.values?.[0];
+      const value = this.properties.get('manager')?.values?.join(', ');
       if (value === undefined) return undefined;
-      return extractObsidianLinkText(value);
+      return removeLinkBrackets(value);
     }
 
     /**
@@ -572,6 +572,10 @@ namespace Obsidian {
         );
       }
     }
+  }
+
+  function removeLinkBrackets(value: string): string {
+    return value.replace(/\[\[([^\]|]*\|)?|\]\]/g, '');
   }
 
   function parseYamlStrings(inline: string, items: string[]): string[] {
