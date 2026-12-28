@@ -622,8 +622,6 @@ Manager:: [[Jane Smith]]
         contact.id = '12345';
         const lines: string[] = (contact as any).lines;
         expect(doArraysIntersect(lines, ['gcontact_id: 12345'])).toBe(true);
-        const lineOffset = (contact as any).lineOffset;
-        expect(lineOffset).toBe(0);
       });
 
       it('should append gcontact_id to existing properties section', () => {
@@ -645,8 +643,6 @@ Manager:: [[Jane Smith]]
         contact.update();
         const lines = (contact as any).lines;
         expect(doArraysIntersect(lines, ['gcontact_id: 12345'])).toBe(true);
-        const lineOffset = (contact as any).lineOffset;
-        expect(lineOffset).toBe(1);
       });
 
       it('should create a new properties section if none exists', () => {
@@ -662,8 +658,6 @@ Manager:: [[Jane Smith]]
         const lines = (contact as any).lines;
         expect(doArraysIntersect(lines, ['gcontact_id: 12345'])).toBe(true);
         expect(doArraysIntersect(lines, ['---'])).toBe(true);
-        const lineOffset = (contact as any).lineOffset;
-        expect(lineOffset).toBe(1);
       });
 
       it('should preserve geo markdown links when updating a contact', () => {

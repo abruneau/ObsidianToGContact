@@ -114,8 +114,7 @@ namespace Obsidian {
    */
   export class Contact {
     name!: string;
-    private lineOffset = 0;
-    private properties: Properties = new Properties([]);
+    private properties: Properties = new Properties();
 
     private file: GoogleAppsScript.Drive.File;
     private lines: string[];
@@ -158,7 +157,7 @@ namespace Obsidian {
      */
     parseMarkdown(): void {
       this.name = '';
-      this.properties = new Properties([]);
+      this.properties = new Properties();
       this.locateFrontmatter();
       this.parseFrontMatter();
 
@@ -240,45 +239,14 @@ namespace Obsidian {
       this.properties.add(property);
     }
 
-    /**
-     * Gets the Google Contact ID.
-     * @returns The Google Contact ID or undefined if not set
-     */
     get id(): string | undefined {
       return this.properties.get('gcontact_id')?.values?.[0];
     }
 
-    /**
-     * Sets the Google Contact ID and updates the markdown file.
-     *
-     * This method checks if the Google Contact ID is already present in the file.
-     * If it is, the method returns without making any changes.
-     * If the file has properties, it inserts the Google Contact ID as the first property.
-     * Otherwise, it creates a new properties section at the top of the file and adds the Google Contact ID.
-     *
-     * @param id - The Google Contact ID to set
-     */
     set id(id: string | undefined) {
-      const existing = this.properties.get('gcontact_id');
-      if (existing) {
-        if (existing.values?.[0] !== id) {
-          existing.values = [id ?? ''];
-        }
-        return;
-      }
-      this.properties.set(
-        'gcontact_id',
-        [id ?? ''],
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
+      this.setValues('gcontact_id', [id ?? '']);
     }
 
-    /**
-     * Gets the contact's email addresses.
-     * @returns Array of email addresses or undefined if not set
-     */
     get emails(): string[] | undefined {
       return this.properties
         .get('email')
@@ -286,196 +254,84 @@ namespace Obsidian {
         .filter(email => email);
     }
 
-    /**
-     * Sets the contact's email addresses and updates the markdown file.
-     * @param emails - Array of email addresses to set
-     */
     set emails(emails: string[] | undefined) {
-      const currentEmails = this.properties.get('email');
-      if (currentEmails) {
-        currentEmails.values = emails;
-        return;
-      }
-      this.properties.set(
-        'email',
-        emails,
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
+      this.setValues('email', emails);
     }
 
-    /**
-     * Gets the contact's phone numbers.
-     * @returns Array of phone numbers or undefined if not set
-     */
     get phone(): string[] | undefined {
       return this.properties.get('phone')?.values;
     }
 
-    /**
-     * Sets the contact's phone numbers and updates the markdown file.
-     * @param phone - Array of phone numbers to set
-     */
     set phone(phone: string[] | undefined) {
-      const currentPhone = this.properties.get('phone');
-      if (currentPhone) {
-        currentPhone.values = phone;
-        return;
-      }
-      this.properties.set(
-        'phone',
-        phone,
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
+      this.setValues('phone', phone);
     }
 
-    /**
-     * Gets the contact's company names with clean text extracted from Obsidian links.
-     * Extracts "Company" from "[[Company]]" format for use with Google Contacts API.
-     * @returns Array of company names (clean text) or undefined if not set
-     */
+    /** Company names without the [[ ]] they are written with in the note. */
     get company(): string[] | undefined {
-      const values = this.properties.get('company')?.values;
-      if (!values) return undefined;
-      return values.map(removeLinkBrackets);
+      return this.properties.get('company')?.values?.map(removeLinkBrackets);
     }
 
-    /**
-     * Sets the contact's company names and updates the markdown file.
-     * Company names are wrapped in double brackets for Obsidian links.
-     * @param company - Array of company names to set
-     */
     set company(company: string[] | undefined) {
-      const currentCompany = this.properties.get('company');
-      if (currentCompany) {
-        currentCompany.values = company?.map(c => `[[${c}]]`);
-        return;
-      }
-      this.properties.set(
+      this.setValues(
         'company',
-        company?.map(c => `[[${c}]]`),
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
+        company?.map(name => `[[${name}]]`)
       );
-      this.lineOffset += 1;
     }
 
-    /**
-     * Gets the contact's role.
-     * @returns The role or undefined if not set
-     */
     get role(): string | undefined {
-      return this.properties.get('role')?.values?.join(', ');
+      return this.getText('role');
     }
 
-    /**
-     * Sets the contact's role and updates the markdown file.
-     * @param role - The role to set
-     */
     set role(role: string | undefined) {
-      const currentRole = this.properties.get('role');
-      if (currentRole) {
-        currentRole.values = role === undefined ? undefined : [role];
-        return;
-      }
-      this.properties.set(
-        'role',
-        role === undefined ? undefined : [role],
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
+      this.setText('role', role);
     }
 
-    /**
-     * Gets the contact's team with clean text extracted from Obsidian links.
-     * Extracts "Team" from "[[Team]]" format for use with Google Contacts API.
-     * @returns The team (clean text) or undefined if not set
-     */
+    /** Team name without the [[ ]] of a link. */
     get team(): string | undefined {
-      const value = this.properties.get('team')?.values?.join(', ');
-      if (value === undefined) return undefined;
-      return removeLinkBrackets(value);
+      const team = this.getText('team');
+      return team && removeLinkBrackets(team);
     }
 
-    /**
-     * Sets the contact's team and updates the markdown file.
-     * @param team - The team to set
-     */
     set team(team: string | undefined) {
-      const currentTeam = this.properties.get('team');
-      if (currentTeam) {
-        currentTeam.values = team === undefined ? undefined : [team];
-        return;
-      }
-      this.properties.set(
-        'team',
-        team === undefined ? undefined : [team],
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
+      this.setText('team', team);
     }
 
-    /**
-     * Gets the contact's LinkedIn URL.
-     * @returns The LinkedIn URL or undefined if not set
-     */
     get linkedin(): string | undefined {
       return this.properties.get('linkedin')?.values?.[0];
     }
 
-    /**
-     * Sets the contact's LinkedIn URL and updates the markdown file.
-     * @param linkedin - The LinkedIn URL to set
-     */
     set linkedin(linkedin: string | undefined) {
-      const currentLinkedin = this.properties.get('linkedin');
-      if (currentLinkedin) {
-        currentLinkedin.values =
-          linkedin === undefined ? undefined : [linkedin];
-        return;
-      }
-      this.properties.set(
-        'linkedin',
-        linkedin === undefined ? undefined : [linkedin],
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
+      this.setText('linkedin', linkedin);
     }
 
-    /**
-     * Gets the contact's manager with clean text extracted from Obsidian links.
-     * Extracts "Manager" from "[[Manager]]" format for use with Google Contacts API.
-     * @returns The manager (clean text) or undefined if not set
-     */
+    /** Manager name without the [[ ]] of a link. */
     get manager(): string | undefined {
-      const value = this.properties.get('manager')?.values?.join(', ');
-      if (value === undefined) return undefined;
-      return removeLinkBrackets(value);
+      const manager = this.getText('manager');
+      return manager && removeLinkBrackets(manager);
+    }
+
+    set manager(manager: string | undefined) {
+      this.setText('manager', manager);
+    }
+
+    private getText(key: string): string | undefined {
+      return this.properties.get(key)?.values?.join(', ');
+    }
+
+    private setText(key: string, text: string | undefined): void {
+      this.setValues(key, text === undefined ? undefined : [text]);
     }
 
     /**
-     * Sets the contact's manager and updates the markdown file.
-     * @param manager - The manager to set
+     * Changes a field where the note has it, or adds it to the frontmatter.
      */
-    set manager(manager: string | undefined) {
-      const currentManager = this.properties.get('manager');
-      if (currentManager) {
-        currentManager.values = manager === undefined ? undefined : [manager];
-        return;
+    private setValues(key: string, values: string[] | undefined): void {
+      const existing = this.properties.get(key);
+      if (existing) {
+        existing.values = values;
+      } else {
+        this.properties.add(new Property(key, values, -1, true));
       }
-      this.properties.set(
-        'manager',
-        manager === undefined ? undefined : [manager],
-        this.propertiesLineStart + this.lineOffset + 1,
-        true
-      );
-      this.lineOffset += 1;
     }
 
     /**
@@ -651,25 +507,12 @@ namespace Obsidian {
   export class Properties {
     properties: Map<string, Property> = new Map();
 
-    constructor(properties: Property[]) {
-      properties.forEach(property => this.add(property));
-    }
-
     get(key: string): Property | undefined {
       return this.properties.get(key.toLowerCase());
     }
 
     add(property: Property): void {
       this.properties.set(property.key.toLowerCase(), property);
-    }
-
-    set(
-      key: string,
-      values: string[] | undefined,
-      line: number,
-      isFrontmatter = false
-    ): void {
-      this.add(new Property(key, values, line, isFrontmatter));
     }
   }
 }
