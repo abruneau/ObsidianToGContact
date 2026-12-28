@@ -21,10 +21,18 @@ const notFound = () =>
   });
 
 class FakeNote {
+  trashed = false;
   constructor(
     public content: string,
-    public failSave = false
+    public failSave = false,
+    public id = 'file'
   ) {}
+  getId() {
+    return this.id;
+  }
+  isTrashed() {
+    return this.trashed;
+  }
   getName() {
     return 'note.md';
   }
@@ -45,6 +53,8 @@ let queries: string[];
 let badTokens: string[];
 let contacts: Person[];
 let calls: string[];
+let lockIsFree: boolean;
+let locksHeld: number;
 let updates: { person: Person; name: string; options: any }[];
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -67,6 +77,15 @@ function installGoogleMocks() {
   };
   Object.assign(global, {
     Logger: { log: () => {} },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => {
+          if (lockIsFree) locksHeld++;
+          return lockIsFree;
+        },
+        releaseLock: () => locksHeld--,
+      }),
+    },
     Utilities: { sleep: () => calls.push('sleep') },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: () => sheet }),
@@ -96,7 +115,11 @@ function installGoogleMocks() {
       }),
     },
     DriveApp: {
-      getFileById: () => notes[0],
+      getFileById: (id: string) => {
+        const note = notes.find(n => n.id === id);
+        if (!note) throw new Error('No item with the given ID could be found.');
+        return note;
+      },
       getFolderById: () => ({
         searchFiles: (query: string) => {
           queries.push(query);
@@ -189,6 +212,8 @@ beforeEach(() => {
   badTokens = [];
   contacts = [];
   calls = [];
+  lockIsFree = true;
+  locksHeld = 0;
   updates = [];
   installGoogleMocks();
 });
@@ -450,5 +475,347 @@ describe('updating the Google contact', () => {
     const original = linked('Email:: note@x.y\n');
     expect(() => syncOne(original)).toThrow('Quota exceeded');
     expect(notes[0].content).toBe(original);
+  });
+});
+
+const creates = () => calls.filter(call => call.startsWith('create'));
+const numbered = (count: number) =>
+  Array.from(
+    { length: count },
+    (_, i) => new FakeNote(`# P${i}\n`, false, `f${i}`)
+  );
+const people = () => (global as any).People.People;
+const failSearchFor = (name: string, message: string) => {
+  const search = people().searchContacts;
+  people().searchContacts = (request: { query: string }) => {
+    if (request.query === name) throw new Error(message);
+    return search(request);
+  };
+};
+const failedNotes = () => JSON.parse(props.failedNotes ?? '[]');
+
+describe('people who share an address', () => {
+  it('get one contact each', () => {
+    notes = [
+      new FakeNote('# Ann\nEmail:: info@x.y\nPhone:: 0611111111\n'),
+      new FakeNote('# Bob\nEmail:: info@x.y\nPhone:: 0622222222\n'),
+    ];
+    loadSync().main();
+    expect(creates()).toEqual(['create Ann', 'create Bob']);
+    expect(updates).toEqual([]);
+    expect(notes[0].content).toContain('people/new0');
+    expect(notes[1].content).toContain('people/new1');
+    expect(notes[1].content).not.toContain('0611111111');
+  });
+
+  it('are told apart by name', () => {
+    contacts = [
+      person('zed', 'Zed', 'info@x.y'),
+      person('b', 'Bób', 'info@x.y'),
+    ];
+    expect(syncOne('# Bob\nEmail:: info@x.y\n')).toContain('people/b\n');
+  });
+});
+
+describe('when Google refuses requests', () => {
+  it.each(['Quota exceeded for quota metric', 'Service unavailable'])(
+    'stops the batch at the refused note: %s',
+    message => {
+      rows[2][1] = 10;
+      notes = numbered(4);
+      failSearchFor('P1', message);
+      loadSync().main();
+      expect(creates()).toEqual(['create P0']);
+      expect(props.lastToken).toBe('1');
+      expect(props.lastRunDate).toBeUndefined();
+      expect(triggers).toHaveLength(1);
+    }
+  );
+
+  it('recognises the status code', () => {
+    notes = numbered(2);
+    people().searchContacts = () => {
+      throw Object.assign(new Error('Nope'), { details: { code: 429 } });
+    };
+    loadSync().main();
+    expect(props.lastToken).toBe('0');
+  });
+
+  it('finishes the pass once Google answers again', () => {
+    rows[2][1] = 10;
+    notes = numbered(3);
+    const search = people().searchContacts;
+    failSearchFor('P1', 'Quota exceeded');
+    loadSync().main();
+    people().searchContacts = search;
+    loadSync().main();
+    expect(creates()).toEqual(['create P0', 'create P1', 'create P2']);
+    expect(props.lastRunDate).toBeDefined();
+    expect(props.failedNotes).toBeUndefined();
+    expect(triggers).toEqual([]);
+  });
+});
+
+describe('notes that fail', () => {
+  it('count towards the batch size', () => {
+    notes = numbered(5);
+    people().searchContacts = () => {
+      throw new Error('Internal error');
+    };
+    loadSync().main();
+    expect(props.lastToken).toBe('2');
+  });
+
+  it('are tried again in the next pass, even if unmodified', () => {
+    rows[2][1] = 10;
+    const all = numbered(3);
+    notes = all;
+    const search = people().searchContacts;
+    failSearchFor('P1', 'Internal error');
+    loadSync().main();
+    expect(creates()).toEqual(['create P0', 'create P2']);
+    expect(failedNotes()).toEqual(['f1']);
+    expect(props.lastRunDate).toBeDefined();
+
+    people().searchContacts = search;
+    (global as any).DriveApp.getFolderById = () => ({
+      searchFiles: () => ({ hasNext: () => false }),
+    });
+    loadSync().main();
+    expect(creates()).toEqual(['create P0', 'create P2', 'create P1']);
+    expect(props.failedNotes).toBeUndefined();
+  });
+
+  it('are remembered once', () => {
+    rows[2][1] = 10;
+    notes = numbered(1);
+    failSearchFor('P0', 'Internal error');
+    loadSync().main();
+    loadSync().main();
+    expect(failedNotes()).toEqual(['f0']);
+  });
+
+  it('are forgotten when the note itself has to be corrected', () => {
+    contacts = [person('zed', 'Zed', 'z@x.y')];
+    notes = [
+      new FakeNote('no heading\n', false, 'f0'),
+      new FakeNote('---\ngcontact_id: zed\n---\n# Bob\n', false, 'f1'),
+    ];
+    props = { failedNotes: '["f0"]' };
+    loadSync().main();
+    loadSync().main();
+    expect(props.failedNotes).toBeUndefined();
+    expect(props.lastRunDate).toBeDefined();
+  });
+
+  it('are forgotten once deleted', () => {
+    notes = numbered(1);
+    notes[0].trashed = true;
+    props = { failedNotes: '["f0","gone"]' };
+    loadSync().main();
+    loadSync().main();
+    expect(props.failedNotes).toBeUndefined();
+    expect(creates()).toEqual([]);
+  });
+
+  it('stay remembered when Google refuses the retry', () => {
+    notes = numbered(2);
+    props = { failedNotes: '["f0","f1"]' };
+    failSearchFor('P0', 'Quota exceeded');
+    loadSync().main();
+    expect(failedNotes()).toEqual(['f0', 'f1']);
+    expect(creates()).toEqual([]);
+    expect(props.lastRunDate).toBeUndefined();
+    expect(triggers).toHaveLength(1);
+  });
+
+  it('stay remembered when Drive cannot open them', () => {
+    props = { failedNotes: '["f0"]' };
+    (global as any).DriveApp.getFileById = () => {
+      throw new Error('Internal error');
+    };
+    loadSync().main();
+    expect(failedNotes()).toEqual(['f0']);
+  });
+
+  it('keep lastRunDate in place when there are too many to remember', () => {
+    const before = '2026-05-01T10:00:00.000Z';
+    rows[2][1] = 300;
+    notes = numbered(250);
+    props = { lastRunDate: before };
+    people().searchContacts = () => {
+      throw new Error('Internal error');
+    };
+    loadSync().main();
+    expect(props.lastRunDate).toBe(before);
+    expect(props.failedNotes.length).toBeLessThan(9000);
+    expect(props.lastToken).toBeUndefined();
+  });
+});
+
+describe('keeping the chain alive', () => {
+  it('leaves a trigger behind when Drive fails', () => {
+    props = { last_triggerId: 'old' };
+    triggers = ['old', 'daily'];
+    (global as any).DriveApp.getFolderById = () => {
+      throw new Error('Service error: Drive');
+    };
+    expect(() => loadSync().main()).toThrow('Service error');
+    expect(triggers).toHaveLength(2);
+    expect(triggers).toContain(props.last_triggerId);
+    expect(locksHeld).toBe(0);
+  });
+
+  it('has the next run scheduled while notes are being synced', () => {
+    let during = 0;
+    notes = numbered(1);
+    const create = people().createContact;
+    people().createContact = (contact: Person) => {
+      during = triggers.length;
+      return create(contact);
+    };
+    loadSync().main();
+    expect(during).toBe(1);
+    expect(triggers).toEqual([]);
+  });
+
+  it('leaves exactly one trigger between two batches', () => {
+    notes = numbered(5);
+    loadSync().main();
+    expect(triggers).toEqual([props.last_triggerId]);
+  });
+
+  it('schedules nothing when FOLDER is missing', () => {
+    rows = [['Setting', 'Value']];
+    expect(() => loadSync().main()).toThrow('FOLDER');
+    expect(triggers).toEqual([]);
+  });
+});
+
+describe('overlapping runs', () => {
+  it('skips a run that starts during another one', () => {
+    notes = numbered(1);
+    props = { last_triggerId: 'next' };
+    triggers = ['next'];
+    lockIsFree = false;
+    loadSync().main();
+    expect(calls).toEqual([]);
+    expect(triggers).toEqual(['next']);
+  });
+
+  it('refuses a single contact during a run', () => {
+    notes = numbered(1);
+    lockIsFree = false;
+    expect(() => loadSync().processSingleContact('f0')).toThrow(
+      'already running'
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('releases the lock, also after an error', () => {
+    notes = [new FakeNote('# Ann\n'), new FakeNote('broken', false, 'f1')];
+    loadSync().main();
+    expect(locksHeld).toBe(0);
+    expect(() => loadSync().processSingleContact('f1')).toThrow('Contact name');
+    expect(locksHeld).toBe(0);
+  });
+});
+
+describe('writing to Google', () => {
+  const linked = (body: string) =>
+    `---\ngcontact_id: people/c1\n---\n# Ann\n${body}`;
+
+  it('ignores notes in the trash', () => {
+    notes = numbered(1);
+    notes[0].trashed = true;
+    loadSync().main();
+    expect(calls).toEqual([]);
+    expect(props.lastRunDate).toBeDefined();
+  });
+
+  it('creates a contact with every field of the note', () => {
+    syncOne(
+      '# Ann\nEmail:: a@x.y, A@x.y\nPhone:: 0611111111\nCompany:: [[Acme]]\nRole:: CTO\nTeam:: [[Core]]\nLinkedin:: https://l.com/ann\nManager:: [[Eve]]\n'
+    );
+    expect(contacts[0]).toMatchObject({
+      memberships: [
+        {
+          contactGroupMembership: {
+            contactGroupId: 'contactGroups/myContacts',
+          },
+        },
+      ],
+      emailAddresses: [{ value: 'a@x.y' }],
+      phoneNumbers: [{ value: '0611111111' }],
+      organizations: [
+        { name: 'Acme', title: 'CTO', department: 'Core', current: true },
+      ],
+      urls: [{ type: 'linkedin', value: 'https://l.com/ann' }],
+      userDefined: [{ key: 'manager', value: 'Eve' }],
+    });
+  });
+
+  it('does not create an empty organization', () => {
+    syncOne('# Ann\n');
+    expect(contacts[0].organizations).toBeUndefined();
+  });
+
+  it('keeps a company name with a comma in one link', () => {
+    contacts = [
+      person('c1', 'Ann', undefined, {
+        organizations: [{ name: 'Acme, Inc.' }],
+      }),
+    ];
+    const note = syncOne(linked('Company::\n'));
+    expect(note).toContain('Company:: [[Acme, Inc.]]\n');
+    expect(syncOne(note)).toBe(note);
+    expect(updates).toEqual([]);
+  });
+
+  it('recognises labels typed by hand in Google', () => {
+    contacts = [
+      person('c1', 'Ann', undefined, {
+        urls: [{ type: 'LinkedIn', value: 'https://l.com/ann' }],
+        userDefined: [{ key: 'Manager', value: 'Eve' }],
+      }),
+    ];
+    syncOne(linked('Linkedin:: https://l.com/ann\nManager:: [[Eve]]\n'));
+    expect(updates).toEqual([]);
+  });
+
+  it('retries a note edited while it was being synced', () => {
+    contacts = [person('c1', 'Ann', 'g@x.y')];
+    notes = [new FakeNote(linked(''))];
+    const get = people().get;
+    people().get = (name: string) => {
+      notes[0].content += 'typed meanwhile\n';
+      return get(name);
+    };
+    loadSync().main();
+    expect(notes[0].content).toBe(linked('typed meanwhile\n'));
+    expect(failedNotes()).toEqual(['file']);
+
+    people().get = get;
+    loadSync().main();
+    expect(notes[0].content).toContain('email: g@x.y');
+    expect(notes[0].content).toContain('typed meanwhile');
+  });
+
+  it('changes nothing in a second pass', () => {
+    rows[2][1] = 10;
+    notes = [
+      new FakeNote(
+        '# Ann\nEmail:: <a@x.y>\nLinkedin:: [Ann](https://l.com/ann)\nRole:: Dev (contract)\nCompany:: [[Acme, Inc.]]\n',
+        false,
+        'f0'
+      ),
+      new FakeNote('---\nrole: "a \\"b\\": c"\n---\n# Bob\n', false, 'f1'),
+    ];
+    loadSync().main();
+    const after = notes.map(note => note.content);
+    loadSync().main();
+    expect(notes.map(note => note.content)).toEqual(after);
+    expect(updates).toEqual([]);
+    expect(creates()).toHaveLength(2);
   });
 });

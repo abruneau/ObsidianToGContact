@@ -17,9 +17,9 @@ import { Obsidian } from './obsidian';
 import { Log } from './logger';
 import {
   ContactCreationError,
+  ContactParsingError,
   ContactRetrievalError,
   ContactSearchError,
-  FileOperationError,
   GooglePeopleApiError,
 } from './errors';
 import { Settings } from './settings';
@@ -28,6 +28,11 @@ const settings = new Settings();
 
 const UPDATE_FIELDS =
   'names,emailAddresses,phoneNumbers,urls,organizations,userDefined';
+
+const LOCK_WAIT_MS = 30 * 1000;
+
+// Google limits a property to 9 KB, about 250 file IDs.
+const MAX_FAILED_NOTES = 200;
 
 let searchIsWarm = false;
 
@@ -76,16 +81,21 @@ function showProcessSingleContactDialog(): void {
  * Processes Obsidian contact files and synchronizes them with Google Contacts.
  *
  * The function:
- * 1. Cleans up the trigger of the previous batch
+ * 1. Replaces the trigger of the previous batch by one for the next batch
  * 2. Resets properties if requested, then turns RESET off
- * 3. Gets the last run timestamp
- * 4. Resumes the unfinished listing, or lists files modified since the last pass
- * 5. Processes files in batches
- * 6. Schedules the next run if there are more files
+ * 3. Resumes the unfinished listing, or starts a pass: the notes that failed
+ *    in the last one, then the files modified since
+ * 4. Processes one batch
+ * 5. Removes the trigger if the pass is finished
  *
  * @throws {Error} If any critical operation fails
  */
 function main(): void {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LOCK_WAIT_MS)) {
+    Log.info('Another sync is running. Skipping this run.');
+    return;
+  }
   try {
     const properties: GoogleAppsScript.Properties.Properties =
       PropertiesService.getUserProperties();
@@ -98,30 +108,35 @@ function main(): void {
       Log.info('Properties reset.');
     }
 
-    const lastRunDate = properties.getProperty('lastRunDate');
-    const lastRunTimestamp = lastRunDate ? new Date(lastRunDate).getTime() : 0;
-
-    const folerId = settings.get('FOLDER');
-    if (!folerId) {
+    const folderId = settings.get('FOLDER');
+    if (!folderId) {
       throw new Error(
         'FOLDER property is not set or is invalid. Please set it in the Settings sheet.'
       );
     }
 
-    const folder = DriveApp.getFolderById(folerId);
+    // Scheduled before the work, so a crash or a timeout does not end the pass.
+    scheduleNextRun(properties);
 
     let files = resumeListing(properties);
+    let retries: string[] = [];
     if (!files) {
       properties.setProperty('passStartDate', new Date().toISOString());
-      const lastDate = new Date(lastRunTimestamp).toISOString().split('T')[0];
-      const query = `modifiedDate > '${lastDate}'`;
-      files = folder.searchFiles(query);
+      retries = readFailedNotes(properties);
+      const lastRunDate = properties.getProperty('lastRunDate');
+      // A whole day, because Drive can receive a note long after it was edited.
+      const lastDate = new Date(lastRunDate || 0).toISOString().split('T')[0];
+      files = DriveApp.getFolderById(folderId).searchFiles(
+        `modifiedDate > '${lastDate}'`
+      );
     }
 
-    processFiles(files, properties, lastRunTimestamp);
+    processFiles(files, retries, properties);
   } catch (error: any) {
     Log.error(`Error in main execution: ${error.message}`);
     throw error;
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -168,58 +183,131 @@ function cleanupExistingTrigger(
 }
 
 /**
- * Processes a batch of files from the file iterator.
+ * Processes one batch: first the notes to retry, then the listed files.
  *
- * For each file:
- * 1. Updates the continuation token
- * 2. Creates or updates the contact in Google Contacts
- * 3. Continues to the next file if there's an error
+ * A note that fails does not stop the batch. Google refusing requests does, and
+ * the next run starts again from the refused note.
  *
  * @param files - The file iterator
+ * @param retries - The IDs of the notes that failed in an earlier pass
  * @param properties - The user properties service
- * @param lastRunTimestamp - The timestamp of the last run
  */
 function processFiles(
   files: GoogleAppsScript.Drive.FileIterator,
-  properties: GoogleAppsScript.Properties.Properties,
-  lastRunTimestamp: number
+  retries: string[],
+  properties: GoogleAppsScript.Properties.Properties
 ): void {
-  let count = 0;
   const batchSize = settings.getNumber('BATCH_SIZE') || 20;
-  while (files.hasNext() && count < batchSize) {
-    try {
-      properties.setProperty('lastToken', files.getContinuationToken());
-      const file = files.next();
-      const o = new Obsidian.Contact(file);
-      Log.info(`Processing file: ${file.getName()}`);
-      const g = findGoogleContact(o);
-      if (g) {
-        merge(o, g);
-      } else {
-        createGoogleContact(o);
-      }
-      count++;
-    } catch (error: any) {
-      if (error instanceof FileOperationError) {
-        Log.error(`File operation failed: ${error.message}`);
-      } else if (error instanceof GooglePeopleApiError) {
-        Log.error(`Google People API error: ${error.message}`);
-      } else {
-        Log.error(`Unexpected error: ${error.message}`);
-      }
-      // Continue with next file instead of failing completely
-    }
+  let count = 0;
+  let isRefused = false;
+
+  for (const fileId of retries.slice(0, batchSize)) {
+    isRefused = !trySync(
+      fileId,
+      () => DriveApp.getFileById(fileId),
+      properties
+    );
+    if (isRefused) break;
+    count++;
+  }
+  while (!isRefused && count < batchSize && files.hasNext()) {
+    properties.setProperty('lastToken', files.getContinuationToken());
+    const file = files.next();
+    isRefused = !trySync(file.getId(), () => file, properties);
+    if (!isRefused) count++;
   }
   Log.info(`Processed ${count} files`);
 
-  if (!files.hasNext()) {
-    const passStartDate = properties.getProperty('passStartDate');
-    if (passStartDate) properties.setProperty('lastRunDate', passStartDate);
-    properties.deleteProperty('passStartDate');
-    properties.deleteProperty('lastToken');
-  } else {
+  if (isRefused) {
+    Log.info('Google refuses requests for now. Resuming in the next run.');
+  } else if (files.hasNext()) {
     properties.setProperty('lastToken', files.getContinuationToken());
-    scheduleNextRun(properties);
+  } else {
+    finishPass(properties);
+    return;
+  }
+  cleanupExistingTrigger(properties);
+  scheduleNextRun(properties);
+}
+
+function finishPass(properties: GoogleAppsScript.Properties.Properties): void {
+  const passStartDate = properties.getProperty('passStartDate');
+  if (readFailedNotes(properties).length >= MAX_FAILED_NOTES) {
+    Log.error(
+      `At least ${MAX_FAILED_NOTES} notes failed. The next pass goes through the same period again.`
+    );
+  } else if (passStartDate) {
+    properties.setProperty('lastRunDate', passStartDate);
+  }
+  properties.deleteProperty('passStartDate');
+  properties.deleteProperty('lastToken');
+  cleanupExistingTrigger(properties);
+}
+
+/**
+ * Syncs a note, and remembers it for the next pass if it fails for a reason
+ * that editing the note would not solve.
+ *
+ * @returns False if Google refuses requests, whatever the note
+ */
+function trySync(
+  fileId: string,
+  openFile: () => GoogleAppsScript.Drive.File,
+  properties: GoogleAppsScript.Properties.Properties
+): boolean {
+  let shouldRetry = false;
+  try {
+    const file = openFile();
+    if (!file.isTrashed()) syncFile(file);
+  } catch (error: any) {
+    Log.error(error.message);
+    if (isRefusal(error)) return false;
+    shouldRetry =
+      !(error instanceof ContactParsingError) &&
+      !/No item with the given ID/i.test(error.message);
+  }
+  setFailed(properties, fileId, shouldRetry);
+  return true;
+}
+
+function isRefusal(error: any): boolean {
+  if (error instanceof ContactParsingError) return false;
+  return (
+    [429, 503].includes(error.statusCode) ||
+    /quota|rate limit|too many|unavailable/i.test(error.message)
+  );
+}
+
+function readFailedNotes(
+  properties: GoogleAppsScript.Properties.Properties
+): string[] {
+  return JSON.parse(properties.getProperty('failedNotes') || '[]');
+}
+
+function setFailed(
+  properties: GoogleAppsScript.Properties.Properties,
+  fileId: string,
+  hasFailed: boolean
+): void {
+  const before = readFailedNotes(properties);
+  const after = before.filter(id => id !== fileId);
+  if (hasFailed && after.length < MAX_FAILED_NOTES) after.push(fileId);
+  if (after.join() === before.join()) return;
+  if (after.length > 0) {
+    properties.setProperty('failedNotes', JSON.stringify(after));
+  } else {
+    properties.deleteProperty('failedNotes');
+  }
+}
+
+function syncFile(file: GoogleAppsScript.Drive.File): void {
+  Log.info(`Processing file: ${file.getName()}`);
+  const o = new Obsidian.Contact(file);
+  const g = findGoogleContact(o);
+  if (g) {
+    merge(o, g);
+  } else {
+    createGoogleContact(o);
   }
 }
 
@@ -258,34 +346,20 @@ function createGoogleContact(o: Obsidian.Contact): void {
   membership.contactGroupMembership = groupMember;
   const contact: GoogleAppsScript.People.Schema.Person = {
     memberships: [membership],
-    names: [{ givenName: o.name }],
-    emailAddresses: o.emails?.map(email => ({ value: email })),
-    phoneNumbers: o.phone?.map(phone => ({ value: phone })),
-    organizations: [
-      {
-        name: o.company?.join(', '),
-        title: o.role,
-        department: o.team,
-        current: true,
-      },
-    ],
-    urls: o.linkedin ? [{ type: 'linkedin', value: o.linkedin }] : [],
-    userDefined: o.manager ? [{ key: 'manager', value: o.manager }] : [],
   };
+  mergeFields(o, contact);
 
   try {
-    const response = peopleService?.createContact(contact);
-    o.id = response?.resourceName;
-    o.update();
-    o.save();
-    Log.debug(settings, 'Google Contact created: ' + response?.resourceName);
+    o.id = peopleService.createContact(contact).resourceName;
   } catch (error: any) {
-    const statusCode = error.statusCode || 500;
     throw new ContactCreationError(
       `Failed to create contact for ${o.name}: ${error.message}`,
-      statusCode
+      error.details?.code
     );
   }
+  Log.debug(settings, 'Google Contact created: ' + o.id);
+  o.update();
+  o.save();
 }
 
 /**
@@ -307,18 +381,25 @@ function merge(
   g: GoogleAppsScript.People.Schema.Person
 ): void {
   const before = JSON.stringify(g);
-  mergeName(o, g);
-  mergeLinkedIn(o, g);
-  mergeManager(o, g);
-  mergeCompany(o, g);
-  mergeEmails(o, g);
-  mergePhones(o, g);
+  mergeFields(o, g);
 
   if (JSON.stringify(g) !== before) updateGoogleContact(g);
 
   o.id = g.resourceName;
   o.update();
   o.save();
+}
+
+function mergeFields(
+  o: Obsidian.Contact,
+  g: GoogleAppsScript.People.Schema.Person
+): void {
+  mergeName(o, g);
+  mergeLinkedIn(o, g);
+  mergeManager(o, g);
+  mergeCompany(o, g);
+  mergeEmails(o, g);
+  mergePhones(o, g);
 }
 
 function updateGoogleContact(g: GoogleAppsScript.People.Schema.Person): void {
@@ -331,7 +412,7 @@ function updateGoogleContact(g: GoogleAppsScript.People.Schema.Person): void {
     throw new GooglePeopleApiError(
       `Failed to update contact ${g.resourceName}: ${error.message}`,
       'updateContact',
-      error.statusCode || 500
+      error.details?.code
     );
   }
 }
@@ -372,7 +453,7 @@ function mergeLinkedIn(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  const gLinkedin = g.urls?.find(u => u.type === 'linkedin');
+  const gLinkedin = g.urls?.find(u => u.type?.toLowerCase() === 'linkedin');
   if (!o.linkedin) {
     if (gLinkedin) o.linkedin = gLinkedin.value;
   } else if (gLinkedin) {
@@ -392,7 +473,9 @@ function mergeManager(
   o: Obsidian.Contact,
   g: GoogleAppsScript.People.Schema.Person
 ): void {
-  const gManager = g.userDefined?.find(field => field.key === 'manager');
+  const gManager = g.userDefined?.find(
+    field => field.key?.toLowerCase() === 'manager'
+  );
   if (!o.manager) {
     if (gManager) o.manager = gManager.value;
   } else if (gManager) {
@@ -429,7 +512,7 @@ function mergeCompany(
     if (o.company?.length) {
       gCompany.name = o.company.join(', ');
     } else if (gCompany.name) {
-      o.company = gCompany.name.split(', ');
+      o.company = [gCompany.name];
     }
     if (o.role) {
       gCompany.title = o.role;
@@ -515,12 +598,14 @@ function findMissing(
 }
 
 /**
- * Finds the Google Contact of a note by its stored ID, then by exact email,
- * then by name if only one contact has it.
+ * Finds the Google Contact of a note by its stored ID, then by email and name,
+ * then by name if only one contact has it. An email alone is not enough: people
+ * can share one, such as info@acme.com.
  *
  * @param o - The Obsidian contact
  * @returns The found Google Contact or null if not found
- * @throws {ContactRetrievalError} If the lookup fails, or the stored ID is somebody else's
+ * @throws {ContactRetrievalError} If the lookup fails
+ * @throws {ContactParsingError} If the stored ID is somebody else's
  * @throws {ContactSearchError} If the search fails
  */
 function findGoogleContact(
@@ -539,13 +624,11 @@ function findGoogleContact(
 
   const email = o.emails?.[0];
   if (email) {
-    const matches = searchGoogleContacts(email).filter(person =>
-      hasEmail(person, email)
-    );
-    const match =
-      matches.find(person =>
+    const match = searchGoogleContacts(email).find(
+      person =>
+        hasEmail(person, email) &&
         isSameName(person.names?.[0]?.displayName, o.name)
-      ) ?? matches[0];
+    );
     if (match) return getGoogleContact(match.resourceName!);
   }
 
@@ -577,8 +660,9 @@ function assertSamePerson(
   const googleName = g.names?.[0]?.displayName;
   if (!googleName || isSameName(googleName, o.name)) return;
   if (o.emails?.some(email => hasEmail(g, email))) return;
-  throw new ContactRetrievalError(
-    `${o.name} is linked to ${g.resourceName}, which belongs to ${googleName}. Clear gcontact_id in the note if this is wrong.`
+  throw new ContactParsingError(
+    `The note is linked to ${g.resourceName}, which belongs to ${googleName}. Clear gcontact_id in the note if this is wrong.`,
+    o.name
   );
 }
 
@@ -642,32 +726,17 @@ function searchGoogleContacts(
  * @throws {Error} If the file cannot be found or processed
  */
 function processSingleContact(fileId: string): void {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LOCK_WAIT_MS)) {
+    throw new Error('A sync is already running. Try again in a few minutes.');
+  }
   try {
-    const file = DriveApp.getFileById(fileId);
-    if (!file) {
-      throw new Error(`File with ID ${fileId} not found`);
-    }
-
-    Log.info(`Processing single file: ${file.getName()}`);
-    const o = new Obsidian.Contact(file);
-    const g = findGoogleContact(o);
-
-    if (g) {
-      merge(o, g);
-    } else {
-      createGoogleContact(o);
-    }
-
-    Log.info(`Successfully processed contact: ${o.name}`);
+    syncFile(DriveApp.getFileById(fileId));
   } catch (error: any) {
-    if (error instanceof FileOperationError) {
-      Log.error(`File operation failed: ${error.message}`);
-    } else if (error instanceof GooglePeopleApiError) {
-      Log.error(`Google People API error: ${error.message}`);
-    } else {
-      Log.error(`Unexpected error: ${error.message}`);
-    }
+    Log.error(error.message);
     throw error;
+  } finally {
+    lock.releaseLock();
   }
 }
 
