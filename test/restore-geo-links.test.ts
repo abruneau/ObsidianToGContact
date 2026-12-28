@@ -1,6 +1,4 @@
-const {
-  restoreGeoLinksInContent,
-} = require('../tools/restore-geo-links.cjs');
+const { restoreGeoLinksInContent } = require('../tools/restore-geo-links.cjs');
 
 describe('restoreGeoLinksInContent', () => {
   it('restores corrupted inline Location geo links', () => {
