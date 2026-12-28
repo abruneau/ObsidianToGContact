@@ -165,7 +165,7 @@ function processFiles(
       const file = files.next();
       const o = new Obsidian.Contact(file);
       Log.info(`Processing file: ${file.getName()}`);
-      const g = findGoogleContact(o.id, o.emails?.[0]);
+      const g = findGoogleContact(o.id, o.emails?.[0], o.name);
       if (g) {
         merge(o, g);
       } else {
@@ -445,17 +445,19 @@ function mergePhones(
 }
 
 /**
- * Finds a Google Contact by ID or email.
+ * Finds a Google Contact by ID, email, or name.
  *
  * @param id - The Google Contact ID
  * @param email - The email address to search for
+ * @param name - The contact name to search for as a last resort
  * @returns The found Google Contact or null if not found
  * @throws {ContactRetrievalError} If retrieving by ID fails
  * @throws {ContactSearchError} If searching by email fails
  */
 function findGoogleContact(
   id: string | undefined,
-  email: string | undefined
+  email: string | undefined,
+  name: string | undefined
 ): GoogleAppsScript.People.Schema.Person | null {
   const peopleService = People.People;
   if (!peopleService) {
@@ -463,7 +465,7 @@ function findGoogleContact(
   }
   if (id) {
     try {
-      const contact = peopleService.get(`people/${id}`, {
+      const contact = peopleService.get(id, {
         personFields:
           'memberships,names,emailAddresses,phoneNumbers,urls,biographies,organizations',
       });
@@ -471,7 +473,7 @@ function findGoogleContact(
       return contact;
     } catch (error: any) {
       Log.info(
-        `Invalid contact ID ${id}: ${error.message}. Falling back to email search.`
+        `Stale contact ID ${id}: ${error.message}. Falling back to email/name search.`
       );
     }
   }
@@ -492,7 +494,8 @@ function findGoogleContact(
       ) {
         Log.debug(
           settings,
-          'Google Contact found by email: ' + response.results[0].person.resourceName
+          'Google Contact found by email: ' +
+            response.results[0].person.resourceName
         );
         return response.results[0].person;
       } else {
@@ -502,6 +505,39 @@ function findGoogleContact(
       const statusCode = error.statusCode || 500;
       throw new ContactSearchError(
         `Failed to search contact with email ${email}: ${error.message}`,
+        statusCode
+      );
+    }
+  }
+
+  if (name && name.length > 0) {
+    try {
+      const response = peopleService.searchContacts({
+        query: name,
+        pageSize: 5,
+        readMask:
+          'memberships,names,emailAddresses,phoneNumbers,urls,biographies,organizations',
+      });
+      if (response && response.results && response.results.length > 0) {
+        const exactMatch = response.results.find(r => {
+          const displayName = r.person?.names?.[0]?.displayName;
+          return (
+            displayName && displayName.toLowerCase() === name.toLowerCase()
+          );
+        });
+        if (exactMatch?.person) {
+          Log.debug(
+            settings,
+            'Google Contact found by name: ' + exactMatch.person.resourceName
+          );
+          return exactMatch.person;
+        }
+      }
+      Log.debug(settings, 'No Google Contact found for name: ' + name);
+    } catch (error: any) {
+      const statusCode = error.statusCode || 500;
+      throw new ContactSearchError(
+        `Failed to search contact with name ${name}: ${error.message}`,
         statusCode
       );
     }
@@ -526,7 +562,7 @@ function processSingleContact(fileId: string): void {
 
     Log.info(`Processing single file: ${file.getName()}`);
     const o = new Obsidian.Contact(file);
-    const g = findGoogleContact(o.id, o.emails?.[0]);
+    const g = findGoogleContact(o.id, o.emails?.[0], o.name);
 
     if (g) {
       merge(o, g);
