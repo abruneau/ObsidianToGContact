@@ -598,9 +598,9 @@ function findMissing(
 }
 
 /**
- * Finds the Google Contact of a note by its stored ID, then by email and name,
- * then by name if only one contact has it. An email alone is not enough: people
- * can share one, such as info@acme.com.
+ * Finds the Google Contact of a note by its stored ID, then by exact email,
+ * then by name if only one contact has it. An email belongs to one person, so it
+ * is enough even when the names differ.
  *
  * @param o - The Obsidian contact
  * @returns The found Google Contact or null if not found
@@ -624,11 +624,13 @@ function findGoogleContact(
 
   const email = o.emails?.[0];
   if (email) {
-    const match = searchGoogleContacts(email).find(
-      person =>
-        hasEmail(person, email) &&
-        isSameName(person.names?.[0]?.displayName, o.name)
+    const matches = searchGoogleContacts(email).filter(person =>
+      hasEmail(person, email)
     );
+    const match =
+      matches.find(person =>
+        isSameName(person.names?.[0]?.displayName, o.name)
+      ) ?? matches[0];
     if (match) return getGoogleContact(match.resourceName!);
   }
 

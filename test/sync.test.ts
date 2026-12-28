@@ -494,26 +494,21 @@ const failSearchFor = (name: string, message: string) => {
 };
 const failedNotes = () => JSON.parse(props.failedNotes ?? '[]');
 
-describe('people who share an address', () => {
-  it('get one contact each', () => {
-    notes = [
-      new FakeNote('# Ann\nEmail:: info@x.y\nPhone:: 0611111111\n'),
-      new FakeNote('# Bob\nEmail:: info@x.y\nPhone:: 0622222222\n'),
-    ];
-    loadSync().main();
-    expect(creates()).toEqual(['create Ann', 'create Bob']);
-    expect(updates).toEqual([]);
-    expect(notes[0].content).toContain('people/new0');
-    expect(notes[1].content).toContain('people/new1');
-    expect(notes[1].content).not.toContain('0611111111');
+describe('an email belongs to one person', () => {
+  it('finds the contact whatever its name', () => {
+    contacts = [person('c1', 'Franck Martin', 'f@x.y')];
+    const note = syncOne('# Frank Martin\nEmail:: f@x.y\n');
+    expect(note).toContain('gcontact_id: people/c1\n');
+    expect(creates()).toEqual([]);
+    expect(updates[0].person.names).toEqual([{ givenName: 'Frank Martin' }]);
   });
 
-  it('are told apart by name', () => {
+  it('prefers the same name when Google has the person twice', () => {
     contacts = [
-      person('zed', 'Zed', 'info@x.y'),
-      person('b', 'Bób', 'info@x.y'),
+      person('old', 'B. Lee', 'b@x.y'),
+      person('b', 'Bób Lee', 'b@x.y'),
     ];
-    expect(syncOne('# Bob\nEmail:: info@x.y\n')).toContain('people/b\n');
+    expect(syncOne('# Bob Lee\nEmail:: b@x.y\n')).toContain('people/b\n');
   });
 });
 

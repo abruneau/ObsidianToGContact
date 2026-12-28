@@ -142,10 +142,10 @@ The script follows this logic for each contact:
 
 1. **Search for Existing Contact**: Looks for existing Google Contact by:
    - Google Contact ID (if present in the markdown)
-   - Exact email address (first one in the note) and name
+   - Exact email address (first one in the note), whatever the name: an email belongs to one person
    - Name, if only one Google Contact has it
 
-   A note is skipped, with an error in the log, when its ID belongs to a contact with another name and no email in common. To find notes of different people that have the same ID, run `node tools/clear-shared-ids.cjs <contacts-path>`, and add `--write` to clear those IDs.
+   A note is skipped, with an error in the log, when its ID belongs to a contact with another name and no email in common.
 
 2. **Create or Update**:
    - If contact exists: use the note's name, combine emails and phones on both sides, and use the note's value for the other fields, or Google's if the note has none. An email or phone has to be removed on both sides, or it comes back
