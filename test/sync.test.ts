@@ -629,6 +629,14 @@ describe('notes that fail', () => {
     expect(triggers).toHaveLength(1);
   });
 
+  it('are retried one batch at most per pass', () => {
+    notes = numbered(3);
+    props = { failedNotes: '["f0","f1","f2"]' };
+    loadSync().main();
+    expect(creates()).toEqual(['create P0', 'create P1']);
+    expect(failedNotes()).toEqual(['f2']);
+  });
+
   it('stay remembered when Drive cannot open them', () => {
     props = { failedNotes: '["f0"]' };
     (global as any).DriveApp.getFileById = () => {
@@ -648,7 +656,7 @@ describe('notes that fail', () => {
     };
     loadSync().main();
     expect(props.lastRunDate).toBe(before);
-    expect(props.failedNotes.length).toBeLessThan(9000);
+    expect(failedNotes()).toHaveLength(200);
     expect(props.lastToken).toBeUndefined();
   });
 });

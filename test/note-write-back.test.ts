@@ -229,6 +229,15 @@ describe('frontmatter quoting', () => {
     expect(reread.phone).toEqual([role, 'second']);
   });
 
+  it.each(['- dash', '? key', 'null', 'true', '0612345678', 'a: b'])(
+    'quotes %s, which YAML would not read as text',
+    role => {
+      const { contact, save } = openNote('---\ntitle: Ann\n---\n# Ann\n');
+      contact.role = role;
+      expect(save()).toContain(`role: "${role}"\n`);
+    }
+  );
+
   it('does not split quoted items of an inline list', () => {
     const { contact } = openNote(
       `---\ncompany: ["Acme, Inc.", 'Beta, SA', Gamma]\n---\n# Ann\n`
