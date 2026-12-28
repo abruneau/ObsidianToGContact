@@ -167,3 +167,129 @@ describe('contact name', () => {
     expect(() => openNote('## Notes\nEmail:: a@x.y\n')).toThrow('Contact name');
   });
 });
+
+describe('markdown links and parentheses', () => {
+  it.each([
+    ['Linkedin:: [Ann](https://l.com/in/ann)', 'https://l.com/in/ann'],
+    ['Linkedin:: [Ann, CTO](https://l.com/in/ann)', 'https://l.com/in/ann'],
+    ['Linkedin:: <https://l.com/in/ann>', 'https://l.com/in/ann'],
+  ])('reads the URL of %s', (line, url) => {
+    expect(openNote(`# Ann\n${line}\n`).contact.linkedin).toBe(url);
+  });
+
+  it('reads the URL of a link stored in frontmatter', () => {
+    const { contact } = openNote(
+      '---\nlinkedin: "[Ann](https://l.com/in/ann)"\n---\n# Ann\n'
+    );
+    expect(contact.linkedin).toBe('https://l.com/in/ann');
+  });
+
+  it('reads the text of links in the other fields', () => {
+    const { contact } = openNote(
+      '# Ann\nCompany:: [Acme](https://acme.com)\nPhone:: [call](tel:+33612345678)\nEmail:: [Ann](mailto:a@x.y)\n'
+    );
+    expect(contact.company).toEqual(['Acme']);
+    expect(contact.phone).toEqual(['+33612345678']);
+    expect(contact.emails).toEqual(['a@x.y']);
+  });
+
+  it('keeps parentheses inside a value', () => {
+    const { contact } = openNote(
+      '# Ann\nRole:: Engineer (contract)\nCompany:: [[Acme (France)]]\nTeam:: (Core)\n'
+    );
+    expect(contact.role).toBe('Engineer (contract)');
+    expect(contact.company).toEqual(['Acme (France)']);
+    expect(contact.team).toBe('Core');
+  });
+});
+
+describe('frontmatter quoting', () => {
+  it.each([
+    '"Boss": of all',
+    'a \\ b: c',
+    "'quoted'",
+    "it's: fine",
+    '- dash',
+    'null',
+    'true',
+    '# hash',
+    'Dev # main',
+    '{x}',
+    'Acme, Inc.',
+    'ends:',
+    '0612345678',
+    'Head of Cloud (EMEA)',
+    'Zoë',
+  ])('reads back %s as it was written', role => {
+    const { contact, save } = openNote('---\ntitle: Ann\n---\n# Ann\n');
+    contact.role = role;
+    contact.phone = [role, 'second'];
+    const reread = openNote(save()).contact;
+    expect(reread.role).toBe(role);
+    expect(reread.phone).toEqual([role, 'second']);
+  });
+
+  it('does not split quoted items of an inline list', () => {
+    const { contact } = openNote(
+      `---\ncompany: ["Acme, Inc.", 'Beta, SA', Gamma]\n---\n# Ann\n`
+    );
+    expect(contact.company).toEqual(['Acme, Inc.', 'Beta, SA', 'Gamma']);
+  });
+
+  it('reads empty values as missing', () => {
+    const { contact } = openNote(
+      '---\nrole: null\nteam: {}\nphone: []\ncompany: ""\n---\n# Ann\n'
+    );
+    expect(contact.role).toBeFalsy();
+    expect(contact.team).toBeFalsy();
+    expect(contact.phone).toEqual([]);
+    expect(contact.company).toEqual([]);
+  });
+});
+
+describe('Windows line endings', () => {
+  const crlf =
+    '---\r\ngcontact_id: people/c1\r\nphone:\r\n  - "+336"\r\n---\r\n# Ann\r\nEmail:: a@x.y\r\n';
+
+  it('reads the name, the ID and the fields', () => {
+    const { contact } = openNote(crlf);
+    expect(contact.name).toBe('Ann');
+    expect(contact.id).toBe('people/c1');
+    expect(contact.phone).toEqual(['+336']);
+    expect(contact.emails).toEqual(['a@x.y']);
+  });
+
+  it('does not write an unchanged note', () => {
+    const { file, save } = openNote(crlf);
+    save();
+    expect(file.setContent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the line endings of a changed note', () => {
+    const { contact, save } = openNote(crlf);
+    contact.emails = ['b@x.y'];
+    contact.role = 'CTO';
+    expect(save()).toBe(
+      crlf
+        .replace('a@x.y', 'b@x.y')
+        .replace('"+336"\r\n', '"+336"\r\nrole: CTO\r\n')
+    );
+  });
+});
+
+describe('saving', () => {
+  it('refuses to overwrite a note edited since it was read', () => {
+    let content = '# Ann\n';
+    const setContent = jest.fn();
+    const contact = new Obsidian.Contact({
+      getName: () => 'note.md',
+      getBlob: () => ({ getDataAsString: () => content }),
+      setContent,
+    } as unknown as GoogleAppsScript.Drive.File);
+    contact.id = 'people/c1';
+    contact.update();
+    content = '# Ann\ntyped meanwhile\n';
+    expect(() => contact.save()).toThrow('edited during the sync');
+    expect(setContent).not.toHaveBeenCalled();
+  });
+});

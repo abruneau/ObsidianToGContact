@@ -47,10 +47,9 @@ namespace Obsidian {
     if (separatorIndex === -1) return null;
 
     const key = line.slice(0, separatorIndex).trim();
-    let value = line.slice(separatorIndex + 2).trim();
+    const value = line.slice(separatorIndex + 2).trim();
     if (!key || !value) return null;
-    value = removeBrackets(value);
-    const values = value
+    const values = resolveMarkdownLinks(key, value)
       .split(',')
       .map(str => removeBrackets(str.trim()))
       .map(str => cleanUrl(str));
@@ -58,11 +57,11 @@ namespace Obsidian {
   }
 
   /**
-   * Removes single square brackets and parentheses from a string.
+   * Removes single square brackets, and parentheses around the whole string.
    * Preserves double square brackets (Obsidian links) intact.
    *
    * @param input - The string to clean
-   * @returns The string with single brackets and parentheses removed, double brackets preserved
+   * @returns The string without them, double brackets preserved
    * @example
    * // Returns "[[Obsidian]]" (preserved)
    * removeBrackets("[[Obsidian]]")
@@ -72,11 +71,28 @@ namespace Obsidian {
    *
    * // Returns "example" (parentheses removed)
    * removeBrackets("(example)")
+   *
+   * // Returns "Engineer (contract)" (preserved)
+   * removeBrackets("Engineer (contract)")
    */
   export function removeBrackets(input: string): string {
-    // Remove single brackets and parentheses, but preserve double brackets [[...]]
-    // Strategy: Replace single [ or ] that are NOT part of [[ or ]]
-    return input.replace(/(?<!\[)\[(?!\[)|(?<!\])\](?!\])|[()]/g, '');
+    return input
+      .replace(/^\(([^()]*)\)$/, '$1')
+      .replace(/(?<!\[)\[(?!\[)|(?<!\])\](?!\])/g, '');
+  }
+
+  /**
+   * Replaces [text](url) links by the part the field needs: the URL for
+   * LinkedIn, the address or number of mailto: and tel: links, else the text.
+   */
+  function resolveMarkdownLinks(key: string, value: string): string {
+    return value.replace(
+      /(?<!\[)\[([^[\]]+)\]\(\s*([^()\s]+)\s*\)/g,
+      (_link, text, url) => {
+        if (/^(mailto|tel):/i.test(url)) return url.replace(/^\w+:/, '');
+        return key.toLowerCase() === 'linkedin' ? url : text;
+      }
+    );
   }
 
   /**
@@ -103,6 +119,7 @@ namespace Obsidian {
 
     private file: GoogleAppsScript.Drive.File;
     private lines: string[];
+    private lineBreak: string;
     private savedContent: string;
     private hasProperties = false;
     private propertiesLineStart = -1;
@@ -113,16 +130,18 @@ namespace Obsidian {
      *
      * @param file - The Google Drive file containing the contact information
      * @throws {FileOperationError} If the file cannot be read
-     * @throws {ContactParsingError} If the contact data cannot be parsed
+     * @throws {ContactParsingError} If the note has no name
      */
     constructor(file: GoogleAppsScript.Drive.File) {
       this.file = file;
       try {
         const content: string = file.getBlob().getDataAsString();
         this.savedContent = content;
-        this.lines = content.split('\n');
+        this.lineBreak = content.includes('\r\n') ? '\r\n' : '\n';
+        this.lines = content.split(/\r?\n/);
         this.parseMarkdown();
       } catch (error: unknown) {
+        if (error instanceof ContactParsingError) throw error;
         throw new FileOperationError(
           `Failed to read file: ${error instanceof Error ? error.message : String(error)}`,
           file.getName(),
@@ -171,7 +190,7 @@ namespace Obsidian {
     private locateFrontmatter(): void {
       const opening = this.lines
         .join('\n')
-        .match(/^\s*(?:<!--[\s\S]*?-->\s*)?(?=---[ \t\r]*\n)/);
+        .match(/^\s*(?:<!--[\s\S]*?-->\s*)?(?=---[ \t]*\n)/);
       const start = opening ? opening[0].split('\n').length - 1 : -1;
       const end = this.lines.findIndex(
         (line, i) => i > start && line.trim() === '---'
@@ -205,7 +224,9 @@ namespace Obsidian {
         const items = this.lines
           .slice(i + 1, lineEnd + 1)
           .map(line => line.replace(/^\s*-\s+/, ''));
-        const values = parseYamlStrings(match[2].trim(), items);
+        const values = parseYamlStrings(match[2].trim(), items).map(value =>
+          resolveMarkdownLinks(key, value)
+        );
         this.addParsedProperty(new Property(key, values, i, true, lineEnd));
       }
     }
@@ -507,12 +528,15 @@ namespace Obsidian {
     /**
      * Saves the contact information back to the markdown file.
      * An unchanged note is not written, so its modification date stays the same.
-     * @throws {FileOperationError} If the file cannot be written
+     * @throws {FileOperationError} If the file cannot be written, or was edited since it was read
      */
     save(): void {
-      const content = this.lines.join('\n');
+      const content = this.lines.join(this.lineBreak);
       if (content === this.savedContent) return;
       try {
+        if (this.file.getBlob().getDataAsString() !== this.savedContent) {
+          throw new Error('the note was edited during the sync');
+        }
         this.file.setContent(content);
         this.savedContent = content;
       } catch (error: unknown) {
@@ -532,13 +556,30 @@ namespace Obsidian {
   function parseYamlStrings(inline: string, items: string[]): string[] {
     let raw = items;
     if (/^\[(?!\[).*\]$/.test(inline)) {
-      raw = inline.slice(1, -1).split(',');
+      raw = splitInlineList(inline.slice(1, -1));
     } else if (inline) {
       raw = [inline];
     }
     return raw
-      .map(value => cleanUrl(value.trim().replace(/^(["'])(.*)\1$/, '$2')))
-      .filter(value => value && value !== '{}' && value !== 'null');
+      .map(value => value.trim())
+      .filter(value => value !== '{}' && value !== 'null')
+      .map(value => cleanUrl(unquoteYamlString(value)))
+      .filter(value => value);
+  }
+
+  function splitInlineList(list: string): string[] {
+    const items = list.matchAll(/\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+)/g);
+    return Array.from(items, item => item[1]);
+  }
+
+  function unquoteYamlString(value: string): string {
+    if (/^'.*'$/.test(value)) return value.slice(1, -1).replace(/''/g, "'");
+    if (!/^".*"$/.test(value)) return value;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value.slice(1, -1);
+    }
   }
 
   function formatFrontmatterProperty(
@@ -561,16 +602,15 @@ namespace Obsidian {
    * phone numbers starting with + or 0.
    */
   function quoteYamlString(value: string): string {
-    return /^[[\]{}"'#&*!|>%@`]|^[+0]\d+$|: |:$| #/.test(value)
+    return /^[[\]{}"'#&*!|>%@`]|^[-?] |^[+0]\d+$|^(null|true|false|~)$|: |:$| #/.test(
+      value
+    )
       ? JSON.stringify(value)
       : value;
   }
 
   function replaceBodyValue(line: string, value: string): string {
-    const lineBreak = line.endsWith('\r') ? '\r' : '';
-    return (
-      `${line.slice(0, line.indexOf('::') + 2)} ${value}`.trimEnd() + lineBreak
-    );
+    return `${line.slice(0, line.indexOf('::') + 2)} ${value}`.trimEnd();
   }
 
   function normalizeBodyLine(line: string): string {

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 import { Obsidian } from '../src/obsidian';
-import { FileOperationError } from '../src/errors';
+import { ContactParsingError } from '../src/errors';
 const doArraysIntersect = (array1: string[], array2: string[]): boolean => {
   return array1.some(item1 => array2.includes(item1.trim()));
 };
@@ -534,7 +534,7 @@ Manager:: [[Jane Smith]]
         expect(contact.emails).toBeUndefined();
       });
 
-      it('should throw FileOperationError if the file is not found', () => {
+      it('should throw ContactParsingError if the heading has no name', () => {
         mockContent = `
         #
         Email::
@@ -544,7 +544,7 @@ Manager:: [[Jane Smith]]
         expect(() => {
           const contact = new Obsidian.Contact(mockFile);
           contact.parseMarkdown();
-        }).toThrow(FileOperationError);
+        }).toThrow(ContactParsingError);
       });
 
       it('should ignore lines that do not match the expected format', () => {
