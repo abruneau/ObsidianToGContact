@@ -362,9 +362,7 @@ Manager:: [[Hugo Exemple]]
 
         // Verify Obsidian links are preserved
         expect(updatedContent).toContain('Company:: [[Globex]]');
-        expect(updatedContent).toContain(
-          'Team:: [[Globex Platform Team]]'
-        );
+        expect(updatedContent).toContain('Team:: [[Globex Platform Team]]');
         expect(updatedContent).toContain('Manager:: [[Hugo Exemple]]');
 
         // Verify arrays are preserved
