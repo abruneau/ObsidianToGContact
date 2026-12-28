@@ -74,7 +74,10 @@ export class Settings {
    * @param {string} settingValue - Value of the setting.
    */
   setSetting(settingName: string, settingValue: string): void {
-    const rowIndex = [...this.settingsMap.keys()].indexOf(settingName) + 1;
+    const rowIndex =
+      this.settingsSheet!.getDataRange()
+        .getValues()
+        .findIndex(([key]) => key === settingName) + 1;
 
     if (rowIndex > 0) {
       this.settingsSheet!.getRange(rowIndex, 2).setValue(settingValue);

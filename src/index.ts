@@ -70,10 +70,10 @@ function showProcessSingleContactDialog(): void {
  * Processes Obsidian contact files and synchronizes them with Google Contacts.
  *
  * The function:
- * 1. Resets properties if requested
- * 2. Gets the last run timestamp
- * 3. Cleans up any existing triggers
- * 4. Gets the folder containing contact files
+ * 1. Cleans up the trigger of the previous batch
+ * 2. Resets properties if requested, then turns RESET off
+ * 3. Gets the last run timestamp
+ * 4. Resumes the unfinished listing, or lists files modified since the last pass
  * 5. Processes files in batches
  * 6. Schedules the next run if there are more files
  *
@@ -84,15 +84,17 @@ function main(): void {
     const properties: GoogleAppsScript.Properties.Properties =
       PropertiesService.getUserProperties();
 
+    cleanupExistingTrigger(properties);
+
     if (settings.getBoolean('RESET')) {
       properties.deleteAllProperties();
+      settings.setSetting('RESET', 'No');
       Log.info('Properties reset.');
     }
 
     const lastRunDate = properties.getProperty('lastRunDate');
     const lastRunTimestamp = lastRunDate ? new Date(lastRunDate).getTime() : 0;
 
-    cleanupExistingTrigger(properties);
     const folerId = settings.get('FOLDER');
     if (!folerId) {
       throw new Error(
@@ -102,13 +104,9 @@ function main(): void {
 
     const folder = DriveApp.getFolderById(folerId);
 
-    // Check if we stopped in the middle of a series of updates
-    const lastToken = properties.getProperty('lastToken');
-    let files: GoogleAppsScript.Drive.FileIterator;
-    if (lastToken) {
-      files = DriveApp.continueFileIterator(lastToken);
-    } else {
-      properties.setProperty('lastRunDate', new Date().toString());
+    let files = resumeListing(properties);
+    if (!files) {
+      properties.setProperty('passStartDate', new Date().toISOString());
       const lastDate = new Date(lastRunTimestamp).toISOString().split('T')[0];
       const query = `modifiedDate > '${lastDate}'`;
       files = folder.searchFiles(query);
@@ -118,6 +116,29 @@ function main(): void {
   } catch (error: any) {
     Log.error(`Error in main execution: ${error.message}`);
     throw error;
+  }
+}
+
+/**
+ * Continues the listing an earlier run left unfinished.
+ *
+ * @param properties - The user properties service
+ * @returns The file iterator, or null if there is none or Google no longer accepts it
+ */
+function resumeListing(
+  properties: GoogleAppsScript.Properties.Properties
+): GoogleAppsScript.Drive.FileIterator | null {
+  const lastToken = properties.getProperty('lastToken');
+  if (!lastToken) return null;
+  try {
+    const files = DriveApp.continueFileIterator(lastToken);
+    // An expired token is only rejected on first use.
+    files.hasNext();
+    return files;
+  } catch (error: any) {
+    Log.info(`Saved position rejected: ${error.message}. Listing files again.`);
+    properties.deleteProperty('lastToken');
+    return null;
   }
 }
 
@@ -190,8 +211,12 @@ function processFiles(
   Log.info(`Processed ${count} files`);
 
   if (!files.hasNext()) {
+    const passStartDate = properties.getProperty('passStartDate');
+    if (passStartDate) properties.setProperty('lastRunDate', passStartDate);
+    properties.deleteProperty('passStartDate');
     properties.deleteProperty('lastToken');
   } else {
+    properties.setProperty('lastToken', files.getContinuationToken());
     scheduleNextRun(properties);
   }
 }
@@ -585,4 +610,8 @@ function processSingleContact(fileId: string): void {
     }
     throw error;
   }
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { main, processSingleContact };
 }
